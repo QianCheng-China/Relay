@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-Relay RemoteClasswork 模块（班级作业查看与编辑，基于 Classworks KV）
-----------------------------------------------------------------
-上游：https://kv-service.wuyuan.dev（管理页可改）· 文档 docs.wuyuan.dev/classworks
+Relay RemoteClasswork 模块（班级作业，基于 Classworks KV）
+上游：https://kv-service.wuyuan.dev
 键格式：classworks-data-YYYYMMDD = {"homework":{"学科":{"content":"..."}}, "attendance":{...}}
-安全边界：仅读写当天键的 homework[学科].content；attendance 与 classworks-list-* 一律不碰；
-          写回 = GET 旧值 -> 合并 -> 整键 POST（上游为覆盖式写）。
-认证双模式（互为备份；"直接令牌"非空时令牌模式优先）：
-  - 鉴权模式：namespace + password + appId -> POST /apps/auth/token 换 JWT（自动续期）
-  - 令牌模式：直接粘贴现成 Bearer token（可选 refresh_token 尽力续期）
-Build 40 (v1.1) 变更：
-- 离线同步队列（问题7）：Classworks 不可达时保存内容入 pending_ops（同学科覆盖），
-  用户端提示"已暂存，恢复后自动同步"；后台 60s 同步线程（令牌死亡静默等待），
-  恢复后一次性合并全部待同步学科写回。
-- Relay Hold v2：滚动位置交由主程序全局心跳（删除自有 /rc/hold，避免双写冲突）；
-  编辑草稿 0.8s 防抖保留；编辑态经 URL（?edit=）随全局心跳恢复。
+安全边界：仅读写当天键的 homework[学科].content；attendance 一律不碰；
+写回 = GET 旧值 -> 合并 -> 整键 POST。
+认证双模式（"直接令牌"非空时令牌模式优先）：
+- 鉴权模式：namespace + password + appId -> 换 JWT（自动续期）
+- 令牌模式：直接粘贴 Bearer token
+
+CTU 变更：
+- bp 移至模块级；fetch_today 锁序重构（_cache_lock 不可重入，原实现死锁）
+- 离线同步队列：Classworks 不可达时保存入 pending_ops，恢复后自动合并写回
+- Hold v2：滚动由主程序全局心跳接管；编辑草稿 0.8s 防抖；编辑态经 URL 恢复
+- UI 文案精简
 """
 import base64, json, os, threading, time
 from datetime import datetime
@@ -23,27 +22,33 @@ from urllib.parse import quote
 from flask import Blueprint, redirect, request
 
 M = None
+RC_DB = RC_LOG = CACHE_PATH = None
+log = None
+
+bp = Blueprint("rc", __name__)
 
 DEF_BASE = "https://kv-service.wuyuan.dev"
-REFRESH_URL = "https://openid.zero-cat.dev/api/accounts/refresh"  # 尽力尝试，仅 OAuth 账号令牌有效
-FORCE_REFRESH_MIN = 10     # 手动强制刷新最小间隔（秒）
-FETCH_TTL = 30             # 缓存有效期（秒）
-SAVE_GAP = 5               # 同一用户同一学科两次保存最小间隔（秒）
-SYNC_INTERVAL = 60         # 离线队列同步探测间隔（秒）
-QUEUE_MAX_TRIES = 50       # 单学科重试上限（超过丢弃并记日志）
+REFRESH_URL = "https://openid.zero-cat.dev/api/accounts/refresh"
+FORCE_REFRESH_MIN = 10
+FETCH_TTL = 30
+SAVE_GAP = 5
+SYNC_INTERVAL = 60
+QUEUE_MAX_TRIES = 50
 
-# 保存节流状态（锁保护原子"检查-设置"）
 _save_ts = {}
 _save_lock = threading.Lock()
 _sync_started = False
 
+
 class KVError(RuntimeError):
     pass
+
 
 class TokenDead(KVError):
     pass
 
-def init(m,ast=None):
+
+def init(m, ast=None):
     global M, RC_DB, RC_LOG, CACHE_PATH, log, _sync_started
     M = m
     RC_DB = os.path.join(M.DIR_RC, "rc.db")
@@ -62,8 +67,6 @@ def init(m,ast=None):
         _sync_started = True
         threading.Thread(target=_sync_loop, daemon=True).start()
 
-bp = Blueprint("rc", __name__)
-
 # ---------------- DB ----------------
 def init_db():
     M.dbq(RC_DB, "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
@@ -76,21 +79,25 @@ def init_db():
         subject TEXT PRIMARY KEY, content TEXT NOT NULL, ts REAL NOT NULL,
         tries INTEGER DEFAULT 0, last_err TEXT DEFAULT '')""")
 
+
 def sget(k, d=""):
     r = M.dbq(RC_DB, "SELECT value FROM settings WHERE key=?", (k,))
     return r[0][0] if r else d
 
+
 def sset(k, v):
     M.dbq(RC_DB, "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, str(v)))
+
 
 def _sdefault(k, v):
     if not M.dbq(RC_DB, "SELECT value FROM settings WHERE key=?", (k,)):
         sset(k, v)
 
-# ---------------- KV 客户端（双模式） ----------------
+# ---------------- KV 客户端 ----------------
 _sess, _sess_lock = None, threading.Lock()
 _tok = {"val": "", "exp": 0}
 _tok_lock = threading.Lock()
+
 
 def _http():
     global _sess
@@ -98,13 +105,14 @@ def _http():
         if _sess is None:
             import requests as http
             _sess = http.Session()
-        return _sess
+    return _sess
+
 
 def _mode():
     return "token" if sget("rc_token") else "auth"
 
+
 def _token_exp(tok):
-    """解析 JWT exp（明文 base64，仅作展示/判断，不验签）。"""
     try:
         p = tok.split(".")[1]
         p += "=" * (-len(p) % 4)
@@ -113,11 +121,11 @@ def _token_exp(tok):
     except Exception:
         return 0
 
+
 def _auth_fetch():
     ns, pw, aid = sget("namespace"), sget("password"), sget("app_id")
     if not (ns and aid):
-        raise KVError("鉴权模式缺少 namespace / appId(password 允许为空;或改用令牌模式)")
-
+        raise KVError("鉴权模式缺少 namespace / appId")
     try:
         r = _http().post((sget("base_url") or DEF_BASE).rstrip("/") + "/apps/auth/token",
                          json={"namespace": ns, "password": pw, "appId": aid}, timeout=15)
@@ -131,6 +139,7 @@ def _auth_fetch():
     with _tok_lock:
         _tok.update({"val": tok, "exp": _token_exp(tok)})
     return tok
+
 
 def _try_refresh():
     rt = sget("refresh_token")
@@ -151,6 +160,7 @@ def _try_refresh():
         pass
     return False
 
+
 def _get_token():
     with _tok_lock:
         if _tok["val"] and (_tok["exp"] == 0 or time.time() < _tok["exp"] - 60):
@@ -159,12 +169,13 @@ def _get_token():
         return sget("rc_token")
     return _auth_fetch()
 
+
 def _invalidate():
     with _tok_lock:
         _tok.update({"val": "", "exp": 0})
 
+
 def kv_request(method, path, data=None, timeout=25, _tries=2):
-    """返回 Response（404 由调用方判断）；最终 401 -> TokenDead；网络/429 重试后仍失败 -> KVError。"""
     base = (sget("base_url") or DEF_BASE).rstrip("/")
     r = None
     for attempt in range(_tries + 1):
@@ -182,10 +193,10 @@ def kv_request(method, path, data=None, timeout=25, _tries=2):
                 _invalidate()
                 if _mode() == "token":
                     if not _try_refresh():
-                        raise TokenDead("令牌已失效且无法续期，请在管理页更新令牌或改用鉴权模式")
-                time.sleep(1)
-                continue
-            raise TokenDead("令牌已失效，请在管理页更新")
+                        raise TokenDead("令牌已失效且无法续期，请在管理页更新")
+                    time.sleep(1)
+                    continue
+                raise TokenDead("令牌已失效，请在管理页更新")
         if r.status_code == 429 and attempt < _tries:
             try:
                 ra = float(r.headers.get("retry-after") or 3)
@@ -196,11 +207,12 @@ def kv_request(method, path, data=None, timeout=25, _tries=2):
         return r
     raise KVError("请求重试后仍失败（HTTP %s）" % getattr(r, "status_code", "?"))
 
-# ---------------- 数据缓存（cache.json 持久化） ----------------
+# ---------------- 缓存 ----------------
 CACHE = {"ts": 0.0, "date": "", "data": None, "err": ""}
 _cache_lock = threading.Lock()
 _fetch_lock = threading.Lock()
 _last_force = [0.0]
+
 
 def _load_cache():
     try:
@@ -211,6 +223,7 @@ def _load_cache():
     except Exception:
         pass
 
+
 def _persist_cache():
     try:
         with open(CACHE_PATH, "w", encoding="utf-8") as f:
@@ -219,8 +232,10 @@ def _persist_cache():
     except Exception:
         pass
 
+
 def _today():
     return datetime.now().strftime("%Y%m%d")
+
 
 def _register_subjects(names):
     for n in names or []:
@@ -231,13 +246,14 @@ def _register_subjects(names):
             except Exception:
                 pass
 
+
 def fetch_today(force=False, quick=False):
+    """_cache_lock 不可重入：锁内判断 → 锁外请求 → 锁内回写。"""
     today = _today()
     with _cache_lock:
         fresh = (CACHE["data"] is not None and CACHE["date"] == today
                  and time.time() - CACHE["ts"] < FETCH_TTL)
-    if fresh and not force:
-        with _cache_lock:
+        if fresh and not force:
             return dict(CACHE), CACHE.get("err") or ""
     if not _fetch_lock.acquire(timeout=15 if force else 0.2):
         with _cache_lock:
@@ -254,7 +270,9 @@ def fetch_today(force=False, quick=False):
         with _cache_lock:
             CACHE.update({"ts": time.time(), "date": today, "data": data, "err": ""})
             _persist_cache()
-        _register_subjects(list((data.get("homework") or {}).keys()))
+            _register_subjects(list((data.get("homework") or {}).keys()))
+        with _cache_lock:
+            return dict(CACHE), ""
     except TokenDead as e:
         with _cache_lock:
             CACHE["err"] = str(e)
@@ -263,8 +281,7 @@ def fetch_today(force=False, quick=False):
         with _cache_lock:
             CACHE["err"] = str(e)[:200]
         return dict(CACHE), CACHE["err"]
-    with _cache_lock:
-        return dict(CACHE), ""
+
 
 def ensure_fresh():
     with _cache_lock:
@@ -274,6 +291,7 @@ def ensure_fresh():
         fetch_today(quick=True)
     elif stale:
         threading.Thread(target=fetch_today, daemon=True).start()
+
 
 def list_subjects(cache_data):
     rows = [r[0] for r in M.dbq(RC_DB, "SELECT name FROM subjects ORDER BY rowid")]
@@ -288,16 +306,18 @@ def perm_list(subject):
     raw = sget("perm_" + subject, "")
     return [p.strip() for p in raw.replace("，", ",").split(",") if p.strip()]
 
+
 def has_perm(u, subject):
     lst = perm_list(subject)
     return ("*" in lst) or (u in lst)
 
-# ---------------- Relay Hold：编辑态 / 草稿（滚动已由主程序全局心跳接管） ----------------
+# ---------------- Hold：编辑态 / 草稿 ----------------
 def hold_get(u):
     r = M.dbq(RC_DB, "SELECT scroll_y, edit_subject FROM holds WHERE user=?", (u,))
     if r:
         return {"scroll": int(r[0][0] or 0), "edit": r[0][1] or ""}
     return {"scroll": 0, "edit": ""}
+
 
 def hold_set(u, edit=None):
     cur = hold_get(u)
@@ -305,12 +325,14 @@ def hold_set(u, edit=None):
         cur["edit"] = edit
     M.dbq(RC_DB, "INSERT OR REPLACE INTO holds VALUES(?,?,?)", (u, cur["scroll"], cur["edit"]))
 
+
 def hold_draft_save(u, subject, content):
     try:
         M.dbq(RC_DB, "INSERT OR REPLACE INTO drafts VALUES(?,?,?,?)",
               (u, subject, content[:20000], time.time()))
     except Exception as e:
         log.warning("Hold草稿保存失败 user=%s err=%s", u, e)
+
 
 def hold_draft_load(u):
     try:
@@ -320,6 +342,7 @@ def hold_draft_load(u):
     except Exception:
         pass
     return {"subject": "", "content": ""}
+
 
 def hold_draft_clear(u):
     try:
@@ -342,7 +365,7 @@ def save_subject(subject, content):
         entry = dict(hw.get(subject) or {})
         entry["content"] = content
         hw[subject] = entry
-        data["homework"] = hw                  # attendance 原样保留
+        data["homework"] = hw
         pr = kv_request("POST", key, data)
         if pr.status_code not in (200, 201):
             return False, "写回失败（HTTP %d）：%s" % (pr.status_code, pr.text[:100])
@@ -350,21 +373,22 @@ def save_subject(subject, content):
             CACHE.update({"ts": time.time(), "date": _today(), "data": data, "err": ""})
             _persist_cache()
         _register_subjects([subject])
-        log.info("作业已写回 subject=%s（attendance 等字段原样保留）", subject)
+        log.info("作业已写回 subject=%s", subject)
         return True, ""
     except TokenDead as e:
         return False, str(e)
     except Exception as e:
         return False, "保存失败：" + str(e)[:150]
 
-# ---------------- 离线同步队列（问题7） ----------------
+# ---------------- 离线同步队列 ----------------
 def _queue_op(subject, content):
     try:
         M.dbq(RC_DB, "INSERT OR REPLACE INTO pending_ops(subject,content,ts,tries,last_err) "
                      "VALUES(?,?,?,0,'等待同步')", (subject, content[:20000], time.time()))
-        log.info("离线入队 subject=%s（Classworks 暂不可达）", subject)
+        log.info("离线入队 subject=%s", subject)
     except Exception as e:
         log.warning("离线入队失败 subject=%s err=%s", subject, e)
+
 
 def pending_count():
     try:
@@ -372,8 +396,8 @@ def pending_count():
     except Exception:
         return 0
 
+
 def _sync_once():
-    """队列非空且连通时：GET 当日键 -> 合并全部待同步学科 -> 一次 POST 写回。"""
     n = pending_count()
     if not n:
         return
@@ -381,9 +405,9 @@ def _sync_once():
     try:
         r = kv_request("GET", key, timeout=10, _tries=0)
     except TokenDead:
-        return          # 令牌死亡：静默等待教师更新，不刷日志
+        return
     except Exception:
-        return          # 网络不可达：静默等待
+        return
     if r.status_code == 200:
         data = r.json() or {}
     elif r.status_code == 404:
@@ -396,7 +420,7 @@ def _sync_once():
         entry = dict(hw.get(subj) or {})
         entry["content"] = content
         hw[subj] = entry
-    data["homework"] = hw                  # attendance 原样保留
+    data["homework"] = hw
     try:
         pr = kv_request("POST", key, data)
     except Exception as e:
@@ -409,11 +433,12 @@ def _sync_once():
             CACHE.update({"ts": time.time(), "date": _today(), "data": data, "err": ""})
             _persist_cache()
         _register_subjects(list(hw.keys()))
-        log.info("离线队列同步完成（%d 科，attendance 原样保留）", len(ops))
+        log.info("离线队列同步完成（%d 科）", len(ops))
     else:
         M.dbq(RC_DB, "UPDATE pending_ops SET tries=tries+1, last_err=? WHERE 1=1",
               ("HTTP %d" % pr.status_code,))
         _drop_dead_ops()
+
 
 def _drop_dead_ops():
     try:
@@ -424,6 +449,7 @@ def _drop_dead_ops():
             log.warning("离线队列放弃 subject=%s（重试超限）", s)
     except Exception:
         pass
+
 
 def _sync_loop():
     while True:
@@ -437,21 +463,21 @@ def _sync_loop():
 def test_connection():
     out = []
     m = _mode()
-    out.append("认证模式：" + ("令牌模式（直接粘贴的 token）" if m == "token" else "鉴权模式（namespace+password+appId）"))
+    out.append("认证模式：" + ("令牌" if m == "token" else "鉴权"))
     try:
         tok = _get_token()
         exp = _token_exp(tok) if m == "token" else _tok.get("exp", 0)
         if exp:
             rem = exp - time.time()
             if rem <= 0:
-                out.append("⚠ 令牌已过期（KV 读写将失败；离线队列将继续暂存）")
+                out.append("令牌已过期")
             else:
                 out.append("获取令牌：成功（剩余 %.1f 天）" % (rem / 86400))
         else:
-            out.append("获取令牌：成功（未解析到有效期）")
+            out.append("获取令牌：成功")
         r = kv_request("GET", "/kv/_keys")
         if r.status_code != 200:
-            out.append("列出键名：失败（HTTP %d）%s" % (r.status_code, r.text[:80]))
+            out.append("列出键名：失败（HTTP %d）" % r.status_code)
             return out
         try:
             keys = r.json()
@@ -460,19 +486,18 @@ def test_connection():
         if isinstance(keys, dict):
             keys = keys.get("keys") or keys.get("data") or []
         cwk = [k for k in keys if isinstance(k, str) and k.startswith("classworks-data-")]
-        out.append("列出键名：成功（共 %d 键，其中作业键 %d 个）" % (len(keys), len(cwk)))
+        out.append("键名：共 %d（作业键 %d）" % (len(keys), len(cwk)))
         if cwk:
             latest = sorted(cwk)[-1]
             r2 = kv_request("GET", "/kv/" + latest)
             if r2.status_code == 200:
                 d = r2.json() or {}
                 hw = d.get("homework") or {}
-                out.append("试读 %s：成功（学科 %d 个，attendance 字段%s）"
-                           % (latest, len(hw), "存在" if "attendance" in d else "不存在"))
+                out.append("试读 %s：成功（学科 %d）" % (latest, len(hw)))
             else:
                 out.append("试读 %s：HTTP %d" % (latest, r2.status_code))
         else:
-            out.append("尚未发现 classworks-data-* 键（可能是新班级）；写权限以首次保存为准")
+            out.append("尚无 classworks-data-* 键")
     except TokenDead as e:
         out.append("失败：" + str(e))
     except Exception as e:
@@ -481,32 +506,31 @@ def test_connection():
 
 # ---------------- 页面 ----------------
 RC_STYLE = ("<style>"
- ".rcbar{display:flex;justify-content:space-between;align-items:center;margin:2px 0 8px}"
- ".rrefresh{color:#2b6cb0;text-decoration:none;font-size:15px}"
- ".subcard{display:block;padding:12px 14px;border-radius:10px;margin:8px 0;"
- "background:#eef0f3;text-decoration:none;color:inherit}"
- ".subcard.perm{background:#dbeafe}"
- ".subcard .fname{font-size:18px;font-weight:bold;color:#1a202c}"
- ".subcard .fmeta{font-size:13px;color:#718096;margin-top:4px;word-break:break-all}"
- ".editor textarea{min-height:340px;line-height:1.5}"
- ".ro{background:#f4f6f8;border-radius:6px;padding:10px;white-space:pre-wrap;"
- "word-wrap:break-word;max-height:60vh;overflow-y:auto}"
- "</style>")
+            ".rcbar{display:flex;justify-content:space-between;align-items:center;margin:2px 0 8px}"
+            ".rrefresh{color:#2b6cb0;text-decoration:none;font-size:15px}"
+            ".subcard{display:block;padding:12px 14px;border-radius:10px;margin:8px 0;"
+            "background:#eef0f3;text-decoration:none;color:inherit}"
+            ".subcard.perm{background:#dbeafe}"
+            ".subcard .fname{font-size:18px;font-weight:bold;color:#1a202c}"
+            ".subcard .fmeta{font-size:13px;color:#718096;margin-top:4px;word-break:break-all}"
+            ".editor textarea{min-height:340px;line-height:1.5}"
+            ".ro{background:#f4f6f8;border-radius:6px;padding:10px;white-space:pre-wrap;"
+            "word-wrap:break-word;max-height:60vh;overflow-y:auto}"
+            "</style>")
 
-# Relay Hold：编辑草稿上报（0.8s 防抖；submitting 防止保存跳转回写）
 _EDIT_JS = ("<script>(function(){"
- "var ta=document.getElementById('content');if(!ta)return;"
- "var t=null,subm=false;"
- "function sv(){var x=new XMLHttpRequest();x.open('POST','/rc/draft',true);"
- "x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
- "x.send('subject=__SUBJ__&content='+encodeURIComponent(ta.value));}"
- "ta.addEventListener('input',function(){if(t)clearTimeout(t);t=setTimeout(sv,800);});"
- "var f=document.getElementById('svform');"
- "if(f)f.addEventListener('submit',function(){subm=true;});"
- "window.addEventListener('pagehide',function(){if(!subm)sv();});})();</script>")
+            "var ta=document.getElementById('content');if(!ta)return;"
+            "var t=null,subm=false;"
+            "function sv(){var x=new XMLHttpRequest();x.open('POST','/rc/draft',true);"
+            "x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
+            "x.send('subject=__SUBJ__&content='+encodeURIComponent(ta.value));}"
+            "ta.addEventListener('input',function(){if(t)clearTimeout(t);t=setTimeout(sv,800);});"
+            "var f=document.getElementById('svform');"
+            "if(f)f.addEventListener('submit',function(){subm=true;});"
+            "window.addEventListener('pagehide',function(){if(!subm)sv();});})();</script>")
+
 
 def _rc_shell(title, body, extra_head=""):
-    # Relay Hold v2：全局 URL+滚动心跳注入（滚动位置由此恢复）
     u = M.current_user()
     js = M.hold_loc_js(u) if u else ""
     return (f"<!doctype html><html><head><meta charset='utf-8'>{extra_head}{M.STYLE}{M.ANIM_STYLE}"
@@ -529,13 +553,7 @@ def rc_home():
     err = cache.get("err") or ""
     data = cache.get("data") or {}
     hw = data.get("homework") or {}
-
     h = hold_get(u)
-    # 展开状态（open_subj = 本页展开的学科）：
-    #   显式 ?edit=学科 且有权限 -> 进入编辑态并记入 Hold；
-    #   显式 ?edit=（空）        -> 收起，清除 Hold 的编辑态；
-    #   显式 ?edit=学科 但无权限 -> 仅本次只读展开（Q4），不改动 Hold；
-    #   无 ?edit= 参数           -> 恢复 Hold 的编辑态（闪退恢复路径）。
     if "edit" in request.args:
         open_subj = request.args.get("edit", "").strip()
         if open_subj and has_perm(u, open_subj):
@@ -545,36 +563,30 @@ def rc_home():
     else:
         open_subj = h["edit"] if (h["edit"] and has_perm(u, h["edit"])) else ""
     can_edit_open = bool(open_subj) and has_perm(u, open_subj)
-
     banner = ""
     serr = request.args.get("serr", "")
     if serr:
         banner += "<p class='err'>" + esc(serr) + "</p>"
     if request.args.get("saved") == "offline":
-        banner += ("<p class='queue'>远端暂不可达：修改已暂存（Relay 离线队列），"
-                   "将在班级大屏/网络恢复后自动同步到 Classworks</p>")
+        banner += "<p class='queue'>远端暂不可达，已暂存，恢复后自动同步</p>"
     pn = pending_count()
     if pn:
-        banner += ("<p class='tip' style='color:#b7791f'>⏳ %d 条修改待同步到班级大屏"
-                   "（Classworks 暂不可达，恢复后自动上传）</p>" % pn)
+        banner += "<p class='tip' style='color:#b7791f'>⏳ %d 条修改待同步</p>" % pn
     if _mode() == "token" and sget("rc_token"):
         rem = _token_exp(sget("rc_token")) - time.time()
         if rem <= 0:
-            banner += ("<p class='err'>KV 令牌已过期：当前仅能查看缓存内容，"
-                       "新修改将进入离线队列。请教师在管理页更新令牌（或改用鉴权模式）。</p>")
+            banner += "<p class='err'>KV 令牌已过期，修改将暂存。请在管理页更新令牌。</p>"
         elif rem < 86400:
-            banner += ("<p class='tip' style='color:#b7791f'>提示：KV 令牌将在 %.1f 小时后过期，"
-                       "届时需要教师更新。</p>" % (rem / 3600))
+            banner += ("<p class='tip' style='color:#b7791f'>KV 令牌将在 %.1f 小时后过期</p>"
+                       % (rem / 3600))
     if err:
-        banner += "<p class='tip'>远端同步异常（%s），当前显示本地缓存</p>" % esc(err[:80])
-
+        banner += "<p class='tip'>同步异常（%s），显示本地缓存</p>" % esc(err[:80])
     date_line = "今日作业 · " + datetime.strptime(_today(), "%Y%m%d").strftime("%Y-%m-%d")
     if cache.get("ts"):
-        date_line += " · 数据更新于 %d 秒前" % int(time.time() - cache["ts"])
-
+        date_line += " · 更新于 %d 秒前" % int(time.time() - cache["ts"])
     items = ""
     for name in list_subjects(data):
-        qname = quote(name, safe="")   # 预计算：f-string 表达式内不得出现反斜杠/同型引号
+        qname = quote(name, safe="")
         entry = hw.get(name) or {}
         content = str(entry.get("content") or "")
         if open_subj == name and can_edit_open:
@@ -583,7 +595,7 @@ def rc_home():
             draft_tip = ""
             if draft["subject"] == name and draft["content"]:
                 ta_val = draft["content"]
-                draft_tip = "<p class='tip' style='color:#b7791f'>已恢复未保存的草稿（Relay Hold）</p>"
+                draft_tip = "<p class='tip' style='color:#b7791f'>已恢复草稿</p>"
             items += (f"<div class='subcard perm' style='padding:8px 12px'>"
                       f"<div class='fname'>{esc(name)} · 编辑中</div></div>"
                       "<div class='editor'>"
@@ -591,9 +603,7 @@ def rc_home():
                       f"<input type='hidden' name='subject' value='{esc(name)}'>"
                       f"<textarea name='content' id='content'>{esc(ta_val)}</textarea>"
                       "<button type='submit'>保 存</button></form>"
-                      "<a class='btn2' href='/rc?edit='>收起（不保存）</a>"
-                      + draft_tip +
-                      "<p class='tip'>输入自动保存草稿（Relay Hold），闪退后重开自动恢复</p></div>"
+                      "<a class='btn2' href='/rc?edit='>收起</a>" + draft_tip + "</div>"
                       + _EDIT_JS.replace("__SUBJ__", qname))
         elif open_subj == name:
             items += (f"<div class='subcard' style='padding:8px 12px'>"
@@ -607,14 +617,14 @@ def rc_home():
                       f"<div class='fname'>{esc(name)}</div>"
                       f"<div class='fmeta'>{esc(meta)}</div></a>")
     if not items:
-        items = "<p class='tip'>暂无作业数据。首次使用请教师到管理页完成连接测试。</p>"
-
+        items = "<p class='tip'>暂无作业数据</p>"
     body = (f"<div class='rcbar'>{M.back_btn('/home')}"
             f"<a class='rrefresh' href='/rc?refresh=1'>⟳ 刷新</a></div>"
-            f"<h3>RemoteClasswork · 班级作业</h3>"
-            f"{banner}<p class='tip'>{esc(date_line)}（浅蓝=有编辑权限 · 浅灰=仅查看）</p>"
+            f"<h3>RemoteClasswork</h3>"
+            f"{banner}<p class='tip'>{esc(date_line)} · 浅蓝=可编辑 · 浅灰=只读</p>"
             + items + M.REOPEN_TIP + M.FOOTER)
     return _rc_shell("RemoteClasswork", body)
+
 
 @bp.route("/rc/save", methods=["POST"])
 def rc_save():
@@ -627,7 +637,7 @@ def rc_save():
         return M.msg_page("无该学科编辑权限", "/rc")
     now = time.time()
     blocked, wait = False, 0
-    with _save_lock:                       # 原子"检查-设置"，防并发线程绕过节流
+    with _save_lock:
         last = _save_ts.get((u, subject), 0.0)
         if now - last < SAVE_GAP:
             blocked, wait = True, int(SAVE_GAP - (now - last)) + 1
@@ -641,11 +651,11 @@ def rc_save():
         hold_draft_clear(u)
         hold_set(u, edit="")
         return redirect("/rc")
-    # 问题7：远端失败 -> 离线队列，用户体验等同保存成功
     _queue_op(subject, content)
     hold_draft_clear(u)
     hold_set(u, edit="")
     return redirect("/rc?saved=offline")
+
 
 @bp.route("/rc/draft", methods=["POST"])
 def rc_draft():
@@ -658,7 +668,7 @@ def rc_draft():
     hold_draft_save(u, subj, request.form.get("content", ""))
     return "", 204
 
-# ---------------- RemoteClasswork 管理子页 ----------------
+# ---------------- 管理子页 ----------------
 @bp.route("/admin/remoteclasswork", methods=["GET", "POST"])
 def admin_rc():
     if not M.admin_ok():
@@ -682,17 +692,17 @@ def admin_rc():
                 v = request.form.get("perm_" + n)
                 if v is not None:
                     sset("perm_" + n, v.strip())
-            msg = "设置已保存。当前模式：" + ("令牌模式" if _mode() == "token" else "鉴权模式")
+            msg = "已保存。当前模式：" + ("令牌" if _mode() == "token" else "鉴权")
         elif act == "test":
             test_out = test_connection()
         elif act == "delsubj":
             n = request.form.get("name", "").strip()
             M.dbq(RC_DB, "DELETE FROM subjects WHERE name=?", (n,))
-            msg = "已从列表移除学科：" + n
+            msg = "已移除学科：" + n
         elif act == "clearhold":
             M.dbq(RC_DB, "DELETE FROM drafts")
             M.dbq(RC_DB, "DELETE FROM holds")
-            msg = "已清空全部 Hold 草稿与编辑态"
+            msg = "已清空 Hold 数据"
         elif act == "clearcache":
             with _cache_lock:
                 CACHE.update({"ts": 0.0, "date": "", "data": None, "err": ""})
@@ -700,16 +710,15 @@ def admin_rc():
                 os.remove(CACHE_PATH)
             except OSError:
                 pass
-            msg = "本地缓存已清除（下次访问重新拉取）"
+            msg = "本地缓存已清除"
         elif act == "syncnow":
             _sync_once()
-            msg = "同步尝试完成，剩余待同步 %d 条" % pending_count()
+            msg = "同步完成，剩余 %d 条" % pending_count()
         elif act == "clearqueue":
             M.dbq(RC_DB, "DELETE FROM pending_ops")
             msg = "离线队列已清空"
     except Exception as e:
         msg = "操作失败：%s" % e
-
     with _cache_lock:
         cache_err, cache_ts = CACHE.get("err") or "", CACHE.get("ts") or 0.0
     pn = pending_count()
@@ -723,7 +732,7 @@ def admin_rc():
                      "<input type='hidden' name='act' value='delsubj'>"
                      "<input type='hidden' name='name' value='%s'>"
                      "<button class='mini'>移除</button></form></td></tr>" % (esc(n), esc(n)))
-    mode_line = "令牌模式（直接令牌优先）" if _mode() == "token" else "鉴权模式（appId 自动换发）"
+    mode_line = "令牌" if _mode() == "token" else "鉴权"
     cache_age = "从未获取" if not cache_ts else "%d 秒前" % int(time.time() - cache_ts)
     tok_rem = ""
     if sget("rc_token"):
@@ -731,50 +740,51 @@ def admin_rc():
         tok_rem = "已过期" if rem <= 0 else "剩余 %.1f 天" % (rem / 86400)
     test_html = ""
     if test_out is not None:
-        test_html = "<h4>连接测试结果</h4><pre>" + esc("\n".join(test_out)) + "</pre>"
-    body = (M.back_btn("/admin") + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
-            + f"<p>当前模式：<b>{mode_line}</b> · 令牌剩余：{tok_rem or '—（鉴权模式自动续期）'} · "
-            f"缓存：{cache_age} · 离线队列：<b>{pn}</b> 条"
-            f"{(' · 最近异常：' + esc(cache_err)[:80]) if cache_err else ''}</p>"
-            + "<h4>离线队列操作</h4><p>"
-            "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
-            "<input type='hidden' name='act' value='syncnow'>"
-            "<button class='mini'>立即同步</button></form> "
-            "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
-            "<input type='hidden' name='act' value='clearqueue'>"
-            "<button class='mini'>清空队列</button></form></p>"
+        test_html = "<h4>连接测试</h4><pre>" + esc("\n".join(test_out)) + "</pre>"
+    body = (M.back_btn("/admin")
+            + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
+            + f"<p>模式：<b>{mode_line}</b> · 令牌：{tok_rem or '—'} · 缓存：{cache_age} · "
+              f"离线队列：<b>{pn}</b>"
+              f"{(' · 异常：' + esc(cache_err)[:80]) if cache_err else ''}</p>"
+            + "<h4>离线队列</h4><p>"
+              "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
+              "<input type='hidden' name='act' value='syncnow'>"
+              "<button class='mini'>立即同步</button></form> "
+              "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
+              "<input type='hidden' name='act' value='clearqueue'>"
+              "<button class='mini'>清空队列</button></form></p>"
             + "<form method='post' action='/admin/remoteclasswork'>"
-            "<input type='hidden' name='act' value='save'>"
-            "<h4>KV 连接（双模式互备）</h4>"
-            "<p class='tip'>规则：直接令牌非空 → 令牌模式；留空 → 鉴权模式（namespace+password+appId 自动换发并续期）</p>"
-            f"<label>Base URL<input name='base_url' value='{esc(sget('base_url'))}'></label>"
-            f"<label>命名空间 namespace<input name='namespace' value='{esc(sget('namespace'))}'></label>"
-            f"<label>密码 password<input name='password' value='{esc(sget('password'))}'></label>"
-            f"<label>appId（鉴权模式必填）<input name='app_id' value='{esc(sget('app_id'))}'></label>"
-            f"<label>直接令牌 token（粘贴现成 Bearer 后的一长串）"
-            f"<textarea name='rc_token' rows='3'>{esc(sget('rc_token'))}</textarea></label>"
-            f"<label>refresh_token（选填；仅对 OAuth 账号令牌有效的尽力续期）"
-            f"<textarea name='refresh_token' rows='2'>{esc(sget('refresh_token'))}</textarea></label>"
-            "<h4>学科权限（逗号分隔用户名，* 表示全部账号；留空=无人可编辑）</h4>"
-            "<table border='1'><tr><th>学科</th><th>允许编辑的用户名</th></tr>"
-            + (st_rows or "<tr><td colspan='2' class='tip'>暂无学科（保存作业或下方添加后出现）</td></tr>")
+              "<input type='hidden' name='act' value='save'>"
+              "<h4>KV 连接</h4>"
+              "<p class='tip'>直接令牌非空用令牌模式，留空用鉴权模式</p>"
+              f"<label>Base URL<input name='base_url' value='{esc(sget('base_url'))}'></label>"
+              f"<label>namespace<input name='namespace' value='{esc(sget('namespace'))}'></label>"
+              f"<label>password<input name='password' value='{esc(sget('password'))}'></label>"
+              f"<label>appId<input name='app_id' value='{esc(sget('app_id'))}'></label>"
+              f"<label>直接令牌 token"
+              f"<textarea name='rc_token' rows='3'>{esc(sget('rc_token'))}</textarea></label>"
+              f"<label>refresh_token（选填）"
+              f"<textarea name='refresh_token' rows='2'>{esc(sget('refresh_token'))}</textarea></label>"
+              "<h4>学科权限（逗号分隔用户名，* =全部）</h4>"
+              "<table border='1'><tr><th>学科</th><th>可编辑用户</th></tr>"
+            + (st_rows or "<tr><td colspan='2' class='tip'>暂无学科</td></tr>")
             + "</table>"
-            "<h4>新增学科（逗号分隔）</h4>"
-            "<input name='newsubj' placeholder='如：美术，信息技术'>"
-            "<button type='submit'>保存全部设置</button></form>"
-            + test_html +
-            "<h4>测试连接</h4><form method='post' action='/admin/remoteclasswork'>"
-            "<input type='hidden' name='act' value='test'>"
-            "<button type='submit'>立即测试（鉴权/取键/试读）</button></form>"
-            "<h4>移除学科（仅从列表隐藏，不影响 KV 数据）</h4>"
-            "<table border='1'>" + (del_rows or "<tr><td class='tip'>暂无</td></tr>") + "</table>"
-            "<h4>数据维护</h4><p>"
-            "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
-            "<input type='hidden' name='act' value='clearhold'>"
-            "<button class='mini'>清空 Hold 草稿与编辑态</button></form> "
-            "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
-            "<input type='hidden' name='act' value='clearcache'>"
-            "<button class='mini'>清除本地缓存</button></form></p>"
+              "<h4>新增学科（逗号分隔）</h4>"
+              "<input name='newsubj' placeholder='如：美术，信息技术'>"
+              "<button type='submit'>保存全部设置</button></form>"
+            + test_html
+            + "<h4>测试连接</h4><form method='post' action='/admin/remoteclasswork'>"
+              "<input type='hidden' name='act' value='test'>"
+              "<button type='submit'>立即测试</button></form>"
+              "<h4>移除学科</h4>"
+              "<table border='1'>" + (del_rows or "<tr><td class='tip'>暂无</td></tr>") + "</table>"
+              "<h4>数据维护</h4><p>"
+              "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
+              "<input type='hidden' name='act' value='clearhold'>"
+              "<button class='mini'>清空 Hold 数据</button></form> "
+              "<form method='post' action='/admin/remoteclasswork' style='display:inline'>"
+              "<input type='hidden' name='act' value='clearcache'>"
+              "<button class='mini'>清除本地缓存</button></form></p>"
             + "<p class='tip'><a href='/admin'>返回管理中心</a> · <a href='/rc'>打开 RemoteClasswork</a></p>"
             + M.FOOTER)
     return (f"<!doctype html><html><head><meta charset='utf-8'>{M.STYLE}<title>RemoteClasswork 管理</title>"

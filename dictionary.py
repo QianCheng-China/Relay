@@ -1,26 +1,13 @@
 # -*- coding: utf-8 -*-
 """
 Relay Dictionary 模块：mobi/prc 词典查询
-----------------------------------------------------------------
 数据：data/dictionary/{dict.db, dict.log, dictsource/, last_extract_*.html}
-      词典源文件(.mobi/.prc/.azw)由教师放入 dictsource 目录，管理页导入。
-管线（基于四份真实样例适配，零第三方依赖——自带 MOBI/PalmDOC 解析器）：
-  BOOKMOBI 解析（record0 偏移与 KindleUnpack/DeDRM 源码一致：
-      压缩类型[0:2] / 文本记录数[8:10] / 'MOBI'[16:20] / 头长[20:24] /
-      编码[28:32] / 文件版本[36:40] / 门控版本[104:108] / extra flags[242:244]）
-  → 逐记录剥 trailing entries（顺序与 DeDRM/KindleUnpack 一致：
-      记录布局 = [正文][multibyte][trailing entries(在最末尾)]，
-      先从最末尾向前逐标志位剥 trailing varint，最后剥 multibyte）
-  → PalmDOC 解压 → 拼接正文 → 剥 head/guide/frameset/pagebreak
-  → 三级自适应词条切分：
-      ① idx:entry/idx:orth（标准 Kindle 词典）
-      ② <h1>-<h4> 标题分段（牛津系 / 古汉语常用字字典）
-      ③ <hr/> 分段 + 段首 <b> 词条头（现代汉英词典式）
-  → 清洗（script/style/img/iframe 剔除、a/filepos 剥壳留字）、伪词条过滤
-  → SQLite 入库。同一头词多条（多音字）全部保留。
-查询：精确 → 前缀 → 包含 三级合并，最多 20 条；首 3 条展开，其余 <details> 折叠。
-Relay Hold v2：查询词在 ?q= 由全局 URL 心跳恢复；滚动由全局滚动心跳恢复；
-      查询历史按用户存 10 条。
+管线（自带 MOBI/PalmDOC 解析器，零第三方依赖）：
+  BOOKMOBI 解析 → 剥 trailing entries → PalmDOC 解压 → 剥 head/guide/frameset
+  → 三级自适应词条切分（idx:entry / h1-h4 / hr+<b>）→ 清洗 → SQLite 入库
+查询：精确 → 前缀 → 包含；首 3 条展开，其余 <details> 折叠；历史按用户存 10 条。
+
+CTU 变更：bp 移至模块级；UI 文案精简。
 """
 import html as _htmlmod
 import os, re, sqlite3, threading, time
@@ -33,11 +20,14 @@ M = None
 DICT_DB = DICT_LOG = DICT_SRC = None
 log = None
 
+bp = Blueprint("dict", __name__)
+
 SRC_EXTS = (".mobi", ".prc", ".azw", ".azw3")
 MAX_FILE_MB = 120
 IMPORT_COMMIT = 2000
-MIN_BODY_TEXT = 10     # 剥标签后正文少于该字符数的段落视为伪词条，跳过
-MIN_ENTRIES = 10       # 有效词条少于该数判定解析失败（并写诊断文件）
+MIN_BODY_TEXT = 10
+MIN_ENTRIES = 10
+
 
 def init(m, ast=None):
     global M, DICT_DB, DICT_LOG, DICT_SRC, log
@@ -49,12 +39,11 @@ def init(m, ast=None):
     log = M._mklog("relay.dict", DICT_LOG)
     init_db()
 
-bp = Blueprint("dict", __name__)
 
 def init_db():
     M.dbq(DICT_DB, """CREATE TABLE IF NOT EXISTS books(
-        book_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE,
-        entries INTEGER DEFAULT 0, imported_at TEXT DEFAULT '')""")
+        book_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE, entries INTEGER DEFAULT 0, imported_at TEXT DEFAULT '')""")
     M.dbq(DICT_DB, """CREATE TABLE IF NOT EXISTS entries(
         book_id INTEGER NOT NULL, headword TEXT NOT NULL,
         headword_norm TEXT NOT NULL, content_html TEXT NOT NULL)""")
@@ -65,7 +54,7 @@ def init_db():
     except Exception:
         pass
 
-# ================= MOBI / PalmDOC 解析器（自带，零依赖） =================
+# ================= MOBI / PalmDOC 解析器 =================
 def _pdb_records(data):
     num = int.from_bytes(data[76:78], "big")
     offs = []
@@ -74,8 +63,8 @@ def _pdb_records(data):
     offs.append(len(data))
     return [(offs[i], offs[i + 1]) for i in range(num)]
 
+
 def _palmdec(data):
-    """PalmDOC LZ77 变体解压。"""
     out = bytearray()
     i, n = 0, len(data)
     while i < n:
@@ -99,10 +88,8 @@ def _palmdec(data):
             out.append(b ^ 0x80)
     return bytes(out)
 
+
 def _trailing_entry_size(data, size):
-    """从 data[size-1] 起向前读 varint（与 DeDRM getSizeOfTrailingDataEntry 等价：
-    末字节贡献最低 7 位，逐字节向前、位权递增；遇到置位 0x80 的字节即止，
-    该字节的低 7 位计入结果）。"""
     bitpos, result = 0, 0
     while size > 0:
         v = data[size - 1]
@@ -113,12 +100,8 @@ def _trailing_entry_size(data, size):
             return result
     return result
 
+
 def _strip_extra(rec, flags):
-    """剥记录尾部 extra data（顺序与 DeDRM/KindleUnpack 完全一致）。
-    记录布局 = [正文][multibyte overlap][trailing entries(在最末尾)]：
-    先从记录最末尾向前逐个置位标志剥 trailing entries（每个的 backward-varint
-    尺寸在该条目末尾），最后剥 multibyte（尺寸字节位于 trailing 块之前一位，
-    (值&3)+1 字节）。"""
     if not rec:
         return rec
     n = 0
@@ -127,7 +110,7 @@ def _strip_extra(rec, flags):
         if f & 1:
             n += _trailing_entry_size(rec, len(rec) - n)
             if n >= len(rec):
-                return rec          # 防御：异常尺寸时不剥，保底不崩溃
+                return rec
         f >>= 1
     if flags & 1 and n < len(rec):
         n += (rec[len(rec) - n - 1] & 3) + 1
@@ -135,33 +118,29 @@ def _strip_extra(rec, flags):
         return rec[:len(rec) - n]
     return rec
 
+
 def extract_text(path):
-    """返回 MOBI 正文 HTML 字符串（支持未压缩与 PalmDOC 压缩；HUFF/CDIC 不支持）。
-    偏移均以 record0 起始为基准（与 KindleUnpack/DeDRM 源码一致）：
-      PalmDOC 头：压缩类型[0:2] · 文本记录数[8:10]（[10:12] 是记录大小 4096，勿混）
-      MOBI 头：'MOBI'[16:20] · 头长[20:24] · 编码[28:32] · 文件版本[36:40]
-      门控版本[104:108]（最小版本字段，与文件版本是两个不同字段）
-      extra data flags[242:244]（头长 >= 0xE4 且门控版本 >= 5 时才存在）"""
+    """返回 MOBI 正文 HTML（支持未压缩与 PalmDOC；HUFF/CDIC 不支持）。"""
     if os.path.getsize(path) > MAX_FILE_MB * 1024 * 1024:
-        raise ValueError("文件超过 %dMB，不予处理" % MAX_FILE_MB)
+        raise ValueError("文件超过 %dMB" % MAX_FILE_MB)
     with open(path, "rb") as f:
         data = f.read()
     if data[60:68] != b"BOOKMOBI":
-        raise ValueError("不是 MOBI/PRC 格式（缺少 BOOKMOBI 魔数）")
+        raise ValueError("不是 MOBI/PRC 格式")
     recs = _pdb_records(data)
     if not recs or recs[0][1] <= recs[0][0]:
-        raise ValueError("PDB 记录表异常（文件可能损坏）")
+        raise ValueError("PDB 记录表异常")
     num = int.from_bytes(data[76:78], "big")
     if num > (len(data) - 78) // 8:
-        raise ValueError("PDB 记录数异常（文件可能损坏）")
+        raise ValueError("PDB 记录数异常")
     r0 = data[recs[0][0]:recs[0][1]]
     if len(r0) < 40:
-        raise ValueError("record0 过短，文件可能损坏")
+        raise ValueError("record0 过短")
     compression = int.from_bytes(r0[0:2], "big")
-    text_count = int.from_bytes(r0[8:10], "big")       # PalmDOC 头：文本记录数
-    encoding = int.from_bytes(r0[28:32], "big")        # 65001=UTF-8 / 1252=CP1252
+    text_count = int.from_bytes(r0[8:10], "big")
+    encoding = int.from_bytes(r0[28:32], "big")
     if compression == 17480:
-        raise ValueError("HUFF/CDIC 压缩（AZW3/KF8）暂不支持，请使用 .mobi/.prc 源文件")
+        raise ValueError("HUFF/CDIC 压缩暂不支持，请使用 .mobi/.prc 源文件")
     if compression not in (1, 2):
         raise ValueError("不支持的压缩类型 %d" % compression)
     codec = "utf-8" if encoding in (65001, 0) else "cp1252"
@@ -177,23 +156,24 @@ def extract_text(path):
         rec = data[s:e]
         if not rec:
             continue
-        rec = _strip_extra(rec, flags)     # 规范顺序：trailing（末尾）在前，multibyte 在后
+        rec = _strip_extra(rec, flags)
         if compression == 2:
             rec = _palmdec(rec)
         chunks.append(rec.decode(codec, "ignore"))
     html = "".join(chunks)
     if len(html.strip()) < 200:
-        raise ValueError("解压后正文过短，文件可能损坏")
+        raise ValueError("解压后正文过短")
     return html
 
 # ================= 清洗与词条切分 =================
 _TAG_RE = re.compile(r"<[^>]+>")
 
+
 def _strip_tags(s):
     return _htmlmod.unescape(_TAG_RE.sub("", s or "")).strip()
 
+
 def _prep(html):
-    """正文预处理：取 body、剥 head/guide/frameset/pagebreak。"""
     m = re.search(r"(?is)<body[^>]*>", html)
     if m:
         html = html[m.end():]
@@ -204,15 +184,17 @@ def _prep(html):
     html = re.sub(r"(?is)<mbp:pagebreak\s*/?>", "", html)
     return html
 
+
 def _clean_body(h):
     h = re.sub(r"(?is)<script.*?</script>", "", h)
     h = re.sub(r"(?is)<style.*?</style>", "", h)
     h = re.sub(r"(?is)<iframe.*?</iframe>", "", h)
-    h = re.sub(r"(?is)<img[^>]*>", "", h)      # Q2：不显示图片
-    h = re.sub(r"(?is)</?a[^>]*>", "", h)      # filepos 链接剥壳留字
+    h = re.sub(r"(?is)<img[^>]*>", "", h)
+    h = re.sub(r"(?is)</?a[^>]*>", "", h)
     h = re.sub(r"(?is)<link[^>]*>", "", h)
     h = re.sub(r"(?is)<meta[^>]*>", "", h)
     return h.strip()
+
 
 def _valid(hw, body):
     if not hw or len(hw) > 60:
@@ -221,10 +203,11 @@ def _valid(hw, body):
         return False
     return True
 
+
 def parse_entries(html):
-    """三级自适应切分，返回 [(headword, body_html), ...]；同头词条目全部保留（多音字）。"""
+    """三级自适应切分，返回 [(headword, body_html), ...]；同头词条目全部保留。"""
     html = _prep(html)
-    # ① 标准 Kindle 词典 idx:entry
+    # ① idx:entry / idx:orth
     ents = []
     for m in re.finditer(r"(?is)<idx:entry[^>]*>(.*?)</idx:entry>", html):
         blk = m.group(1)
@@ -234,9 +217,9 @@ def parse_entries(html):
             body = _clean_body(blk)
             if _valid(hw, body):
                 ents.append((hw, body))
-    if len(ents) >= MIN_ENTRIES:
-        return ents
-    # ② 标题分段（牛津高阶 / 古汉语常用字字典均属此类）
+        if len(ents) >= MIN_ENTRIES:
+            return ents
+    # ② h1-h4 标题分段
     ents = []
     heads = list(re.finditer(r"(?is)<h[1-4][^>]*>(.*?)</h[1-4]>", html))
     if len(heads) >= MIN_ENTRIES:
@@ -249,7 +232,7 @@ def parse_entries(html):
                 ents.append((hw, body))
         if len(ents) >= MIN_ENTRIES:
             return ents
-    # ③ hr 分段 + 段首 b 词条头（现代汉英词典式）
+    # ③ hr 分段 + 段首 <b>
     ents = []
     parts = re.split(r"(?i)<hr\s*/?>", html)
     if len(parts) >= MIN_ENTRIES:
@@ -268,17 +251,21 @@ def parse_entries(html):
 _import_lock = threading.Lock()
 _imp = {"state": "idle", "book": "", "count": 0, "err": "", "ts": 0.0}
 
+
 def _set_imp(**kw):
     with _import_lock:
         _imp.update(kw)
         _imp["ts"] = time.time()
 
+
 def _imp_snapshot():
     with _import_lock:
         return dict(_imp)
 
+
 def _norm_hw(hw):
     return re.sub(r"\s+", " ", hw).strip().lower()
+
 
 def _import_one(path):
     name = os.path.splitext(os.path.basename(path))[0]
@@ -293,15 +280,15 @@ def _import_one(path):
                     f.write(html[:200000])
                 dump_name = os.path.basename(dump)
             except OSError:
-                dump_name = "（诊断文件写入失败）"
+                dump_name = "（写入失败）"
             raise ValueError(
-                "仅解析出 %d 个有效词条（低于 %d）。已将解压正文样例保存为 data/dictionary/%s，"
-                "请将该文件发给开发者以补充解析策略" % (len(entries), MIN_ENTRIES, dump_name))
+                "仅解析出 %d 个词条（低于 %d），正文样例已存为 data/dictionary/%s"
+                % (len(entries), MIN_ENTRIES, dump_name))
         conn = sqlite3.connect(DICT_DB, timeout=30)
         conn.execute("PRAGMA journal_mode=WAL")
         try:
-            conn.execute("DELETE FROM entries WHERE book_id IN (SELECT book_id FROM books WHERE name=?)",
-                         (name,))
+            conn.execute("DELETE FROM entries WHERE book_id IN "
+                         "(SELECT book_id FROM books WHERE name=?)", (name,))
             conn.execute("DELETE FROM books WHERE name=?", (name,))
             cur = conn.execute("INSERT INTO books(name, entries, imported_at) VALUES(?,0,?)",
                                (name, datetime.now().strftime("%Y-%m-%d %H:%M")))
@@ -324,6 +311,7 @@ def _import_one(path):
         log.exception("词典导入失败 %s", path)
         _set_imp(state="error", book=name, err=str(e)[:300])
 
+
 def _scan_files(force=False):
     existing = set()
     try:
@@ -345,6 +333,7 @@ def _scan_files(force=False):
         todo.append(p)
     return todo
 
+
 def _import_worker(paths):
     for p in paths:
         _import_one(p)
@@ -353,11 +342,13 @@ def _import_worker(paths):
 _BASE = ("SELECT e.headword, e.content_html, b.name FROM entries e "
          "JOIN books b ON b.book_id=e.book_id WHERE ")
 
+
 def _search(q, cap=20):
     norm = _norm_hw(q)
     if not norm:
         return []
     out = []
+
     def _q(where, args):
         n = cap - len(out)
         if n <= 0:
@@ -365,6 +356,7 @@ def _search(q, cap=20):
         rows = M.dbq(DICT_DB, _BASE + where + (" LIMIT %d" % n), args)
         for hw, body, book in rows:
             out.append((hw, body, book))
+
     _q("e.headword_norm=?", (norm,))
     if len(out) < cap:
         _q("e.headword_norm LIKE ? AND e.headword_norm<>?", (norm + "%", norm))
@@ -373,7 +365,7 @@ def _search(q, cap=20):
            ("%" + norm + "%", norm + "%", norm))
     return out
 
-# ================= 查询历史（Q3） =================
+# ================= 查询历史 =================
 def _hist_add(u, q):
     try:
         M.dbq(DICT_DB, "INSERT INTO history(user,q,ts) VALUES(?,?,?)", (u, q[:60], time.time()))
@@ -381,6 +373,7 @@ def _hist_add(u, q):
                        "(SELECT rowid FROM history WHERE user=? ORDER BY ts DESC LIMIT 10)", (u, u))
     except Exception:
         pass
+
 
 def _hist_list(u):
     try:
@@ -391,19 +384,21 @@ def _hist_list(u):
 
 # ================= 页面 =================
 DICT_STYLE = ("<style>"
- ".dentry{background:#f4f6f8;border-radius:6px;padding:10px;margin:8px 0}"
- ".dentry .md{margin-top:6px}"
- "details.dentry summary{cursor:pointer;font-size:15px;color:#2b6cb0}"
- ".dentry .md b{color:#1a4c8b}.dentry .md i{color:#4a5568}"
- ".hist a{display:inline-block;background:#e2e8f0;border-radius:6px;"
- "padding:6px 10px;margin:4px 6px 0 0;text-decoration:none;color:#2d3748;font-size:15px}"
- "</style>")
+              ".dentry{background:#f4f6f8;border-radius:6px;padding:10px;margin:8px 0}"
+              ".dentry .md{margin-top:6px}"
+              "details.dentry summary{cursor:pointer;font-size:15px;color:#2b6cb0}"
+              ".dentry .md b{color:#1a4c8b}.dentry .md i{color:#4a5568}"
+              ".hist a{display:inline-block;background:#e2e8f0;border-radius:6px;"
+              "padding:6px 10px;margin:4px 6px 0 0;text-decoration:none;color:#2d3748;font-size:15px}"
+              "</style>")
+
 
 def _shell(title, body, extra_head=""):
     u = M.current_user()
     js = M.hold_loc_js(u) if u else ""
     return (f"<!doctype html><html><head><meta charset='utf-8'>{extra_head}{M.STYLE}{M.ANIM_STYLE}"
             f"{DICT_STYLE}<title>{esc(title)}</title></head><body>{body}" + js + "</body></html>")
+
 
 @bp.route("/dictionary")
 def dict_home():
@@ -417,18 +412,18 @@ def dict_home():
     except Exception:
         nb, ne = 0, 0
     q = request.args.get("q", "").strip()
-    body = (M.back_btn("/home") + "<h3>Dictionary · 词典查询</h3>"
+    body = (M.back_btn("/home") + "<h3>Dictionary</h3>"
             "<form method='get' action='/dictionary' style='display:flex;gap:6px'>"
-            f"<input name='q' value='{esc(q)}' placeholder='输入单词、词语或汉字'>"
+            f"<input name='q' value='{esc(q)}' placeholder='输入单词或词语'>"
             "<button type='submit' style='width:auto;padding:10px 16px'>查询</button></form>"
-            f"<p class='tip'>已装词典 {nb} 部 · 共 {ne:,} 词条</p>")
+            f"<p class='tip'>{nb} 部词典 · {ne:,} 词条</p>")
     if q:
         _hist_add(u, q)
         results = _search(q)
         if not results:
-            body += "<p class='tip'>词典中未找到“%s”（可尝试其他写法或繁简体）</p>" % esc(q)
+            body += "<p class='tip'>未找到“%s”</p>" % esc(q)
         else:
-            parts = ["<p class='tip'>命中 %d 条（前 3 条已展开，其余轻触展开）</p>" % len(results)]
+            parts = ["<p class='tip'>命中 %d 条</p>" % len(results)]
             for i, (hw, body_html, book) in enumerate(results):
                 if i < 3:
                     parts.append("<div class='dentry'><div class='fname'>%s"
@@ -448,6 +443,7 @@ def dict_home():
         body += "<h4>最近查询</h4><div class='hist'>" + links + "</div>"
     return _shell("Dictionary", body + M.REOPEN_TIP + M.FOOTER)
 
+
 @bp.route("/admin/dictionary", methods=["GET", "POST"])
 def admin_dict():
     if not M.admin_ok():
@@ -458,21 +454,21 @@ def admin_dict():
         if act == "scan":
             todo = _scan_files(force=False)
             if not todo:
-                msg = "dictsource 目录中没有待导入的新词典"
+                msg = "没有待导入的新词典"
             elif _imp_snapshot()["state"] == "running":
-                msg = "已有导入在进行中，请稍候"
+                msg = "导入进行中，请稍候"
             else:
                 threading.Thread(target=_import_worker, args=(todo,), daemon=True).start()
-                msg = "已开始导入 %d 个词典（后台执行，页面数秒后自动刷新进度）" % len(todo)
+                msg = "已开始导入 %d 个词典" % len(todo)
         elif act == "reimport":
             todo = _scan_files(force=True)
             if not todo:
-                msg = "dictsource 目录中没有词典文件"
+                msg = "没有词典文件"
             elif _imp_snapshot()["state"] == "running":
-                msg = "已有导入在进行中，请稍候"
+                msg = "导入进行中，请稍候"
             else:
                 threading.Thread(target=_import_worker, args=(todo,), daemon=True).start()
-                msg = "已重新导入全部 %d 个词典（后台执行）" % len(todo)
+                msg = "已重新导入 %d 个词典" % len(todo)
         elif act == "delbook":
             bid = request.form.get("id", "")
             M.dbq(DICT_DB, "DELETE FROM entries WHERE book_id=?", (bid,))
@@ -513,26 +509,28 @@ def admin_dict():
         tag = "已导入" if os.path.splitext(fn)[0] in existing else "待导入"
         frows += "<tr><td>%s</td><td><span class='chip'>%s</span></td></tr>" % (esc(fn), tag)
     extra = "<meta http-equiv='refresh' content='5'>" if st["state"] == "running" else ""
-    body = (M.back_btn("/admin") + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
+    body = (M.back_btn("/admin")
+            + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
             + "<p>" + esc(st_line) + "</p>"
-            "<h4>操作</h4><p>"
-            "<form method='post' action='/admin/dictionary' style='display:inline'>"
-            "<input type='hidden' name='act' value='scan'>"
-            "<button class='mini'>扫描并导入新词典</button></form> "
-            "<form method='post' action='/admin/dictionary' style='display:inline'>"
-            "<input type='hidden' name='act' value='reimport'>"
-            "<button class='mini'>重新导入全部</button></form> "
-            "<form method='post' action='/admin/dictionary' style='display:inline'>"
-            "<input type='hidden' name='act' value='clearhist'>"
-            "<button class='mini'>清空查询历史</button></form></p>"
-            "<p class='tip'>把 .mobi/.prc 词典文件放入 data/dictionary/dictsource/ 后点"
-            "“扫描并导入”；导入为后台执行，本页数秒自动刷新。"
-            "解析失败时会在 data/dictionary/ 生成 last_extract_*.html 诊断文件。</p>"
-            "<h4>已装词典</h4><table border='1'><tr><th>名称</th><th>词条数</th><th>导入时间</th>"
-            "<th></th></tr>" + (brows or "<tr><td colspan='4' class='tip'>暂无</td></tr>") + "</table>"
-            "<h4>dictsource 目录中的源文件</h4>"
-            "<table border='1'>" + (frows or "<tr><td class='tip'>空</td></tr>") + "</table>"
-            "<p class='tip'><a href='/admin'>返回管理中心</a> · <a href='/dictionary'>打开 Dictionary</a></p>"
+              "<h4>操作</h4><p>"
+              "<form method='post' action='/admin/dictionary' style='display:inline'>"
+              "<input type='hidden' name='act' value='scan'>"
+              "<button class='mini'>扫描并导入</button></form> "
+              "<form method='post' action='/admin/dictionary' style='display:inline'>"
+              "<input type='hidden' name='act' value='reimport'>"
+              "<button class='mini'>重新导入全部</button></form> "
+              "<form method='post' action='/admin/dictionary' style='display:inline'>"
+              "<input type='hidden' name='act' value='clearhist'>"
+              "<button class='mini'>清空查询历史</button></form></p>"
+              "<p class='tip'>将 .mobi/.prc 文件放入 data/dictionary/dictsource/ 后点「扫描并导入」；"
+              "解析失败会生成 last_extract_*.html</p>"
+              "<h4>已装词典</h4><table border='1'><tr><th>名称</th><th>词条数</th><th>导入时间</th>"
+              "<th></th></tr>"
+            + (brows or "<tr><td colspan='4' class='tip'>暂无</td></tr>")
+            + "</table>"
+              "<h4>dictsource 目录</h4>"
+              "<table border='1'>" + (frows or "<tr><td class='tip'>空</td></tr>") + "</table>"
+              "<p class='tip'><a href='/admin'>返回管理中心</a> · <a href='/dictionary'>打开 Dictionary</a></p>"
             + M.FOOTER)
     return (f"<!doctype html><html><head><meta charset='utf-8'>{extra}{M.STYLE}"
             f"<title>Dictionary 管理</title></head><body><h3>Dictionary 管理</h3>{body}</body></html>")
