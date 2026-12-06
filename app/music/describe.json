@@ -1,0 +1,7 @@
+{
+  "name": "Music",
+  "version": "1.0.0",
+  "description": "音频播放",
+  "home": "/music",
+  "admin": { "path": "/admin/music", "title": "Music" }
+}

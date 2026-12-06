@@ -1,0 +1,42 @@
+relay/
+├─ main.py                        # 主入口（约 30 行）
+├─ Relay.vbs                      # 双击启动（无控制台）
+├─ relay_debug.bat                # 调试启动（带控制台）
+├─ apps.json                      # 仅存 App 存储名数组
+├─ wfd_go.ps1                     # Wi-Fi Direct GO 承载（简化版，无 portproxy）
+│
+├─ platform/
+│  ├─ __init__.py                 # 装配 create_app/bootstrap + 标准库 platform 同名保护
+│  ├─ config.py                   # 路径/端口/版本/探测域名等常量
+│  ├─ logsetup.py                 # 日志工厂
+│  ├─ db.py                       # common.db + IP 会话 + 旧数据迁移
+│  ├─ session.py                  # 设备指纹/会话/管理员会话（ARP 修复版）
+│  ├─ ui.py                       # STYLE/页面壳/文案
+│  ├─ hold.py                     # Hold 心跳路由 + last_url 记录
+│  ├─ routes.py                   # / /login /home /anypath 等
+│  ├─ errors.py                   # 全局 500
+│  ├─ loader.py                   # App 发现/校验/导入/挂载（错误隔离）
+│  ├─ appapi.py                   # 组装传给 App 的 api 对象
+│  ├─ ai.py                       # GLM 调用
+│  ├─ autostart.py                # 开机自启（HKCU Run，管理页开关）
+│  ├─ admin.py                    # 管理中心（选项卡 + App 加载 + iframe 嵌入 + 网络）
+│  └─ network/
+│     ├─ __init__.py
+│     ├─ wfd.py                   # GO 启停/GO IP 探测/防火墙
+│     ├─ dns_server.py            # DNS 劫持（仅 GO 网段客户端）
+│     └─ watchdog.py              # GO 进程看门狗
+│
+├─ platform_data/
+│  ├─ common.db
+│  └─ log/  (relay.log / console.log / wfd 等)
+│
+├─ app/
+│  ├─ assistant/    main.py · chat.py · render.py · describe.json
+│  ├─ resource/     main.py · convert.py · indexer.py · describe.json
+│  ├─ remoteclasswork/ main.py · kv.py · sync.py · describe.json
+│  ├─ dictionary/   main.py · mobi.py · importer.py · describe.json
+│  ├─ weather/      main.py · source_xiaomi.py · wxcodes.py · describe.json
+│  └─ music/        main.py · scanner.py · describe.json
+│
+└─ data/                            # 各 App 数据（按存储名建目录，自动创建）
+   ├─ assistant/  resource/  remoteclasswork/  dictionary/  weather/  music/

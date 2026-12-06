@@ -1,0 +1,7 @@
+{
+  "name": "Weather",
+  "version": "1.2.0",
+  "description": "天气预报",
+  "home": "/weather",
+  "admin": { "path": "/admin/weather", "title": "Weather" }
+}

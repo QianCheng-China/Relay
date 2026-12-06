@@ -1,8 +1,0 @@
-{ "apps": [
-  {"key": "assistant", "module": "assistant", "title": "Assistant", "desc": "AI 问答", "admin_url": "/admin/assistant", "admin_desc": "Token · 记录 · 上下文 · 渲染自检"},
-  {"key": "resource", "module": "resource", "title": "Resource", "desc": "课件查看", "admin_url": "/admin/resource", "admin_desc": "文件夹 · 转换 · 索引"},
-  {"key": "rc", "module": "remoteclasswork", "title": "RemoteClasswork", "desc": "班级作业", "admin_url": "/admin/remoteclasswork", "admin_desc": "KV 连接 · 学科权限 · 离线队列"},
-  {"key": "dictionary", "module": "dictionary", "title": "Dictionary", "desc": "词典查询", "admin_url": "/admin/dictionary", "admin_desc": "词典导入"},
-  {"key": "weather", "module": "weather", "title": "Weather", "desc": "天气预报", "admin_url": "/admin/weather", "admin_desc": "城市配置 · 拉取测试"},
-  {"key": "music", "module": "music", "title": "Music", "desc": "音频播放", "admin_url": "/admin/music", "admin_desc": "音乐目录 · 扫描 · 播放进度"}
-] }

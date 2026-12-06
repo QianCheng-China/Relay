@@ -1,0 +1,8 @@
+{
+  "name": "Assistant",
+  "version": "1.1.1",
+  "description": "AI 问答",
+  "home": "/assistant",
+  "hold": ["/result"],
+  "admin": { "path": "/admin/assistant", "title": "Assistant" }
+}
