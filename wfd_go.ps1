@@ -4,35 +4,47 @@ param(
     [int]$ParentPid = 0
 )
 
-# Relay 直连网络:Wi-Fi Direct 自主 GO(Legacy SoftAP)。
+# Relay direct network: Wi-Fi Direct autonomous GO (Legacy SoftAP).
 #
-# SSID 必须以 "DIRECT-" 开头(Wi-Fi Alliance P2P GO 规范硬约束)。
-# 不合规的 SSID 会被 Windows 静默回退到默认 "DIRECT-xx-<计算机名>" 格式,
-# 且密码也会被重置为随机——这就是"SSID 与设置不同/密码错误"的根因。
-# wfd.py 的 ssid() 函数已强制 DIRECT- 前缀,此处作二次防御。
+# IMPORTANT: KEEP THIS FILE PURE ASCII (no Chinese, no BOM needed).
+#   Windows PowerShell 5.1 reads .ps1 files without BOM using the system
+#   ANSI codepage (GBK on Chinese Windows). Non-ASCII bytes get mis-decoded
+#   and some byte sequences are read as a double-quote character, which
+#   breaks string literals ("String is missing the terminator"). The script
+#   then exits immediately and the watchdog restarts it every 5 minutes,
+#   filling wfd_go.log with the same parse error.
 #
-# Passphrase 至少 8 字符(WPA2-PSK 要求),否则会触发 Aborted。
+# SSID must start with "DIRECT-" (Wi-Fi Alliance P2P GO specification).
+#   A non-compliant SSID is silently replaced by Windows with the default
+#   "DIRECT-xx-<computer name>" and the passphrase is reset to a random one.
+#   wfd.py already forces the prefix; this is a second line of defence.
 #
-# 启动状态用轮询 $pub.Status 判定,不使用 StatusChanged 事件:
-#   Register-ObjectEvent 的回调运行在独立动态模块作用域,回调内 $script: 变量
-#   与 param($sender,$args) 均与主脚本不互通(事件参数以 $EventArgs 自动变量
-#   提供),会导致主脚本永远等到超时并拆网。
+# Passphrase must be at least 8 characters (WPA2-PSK), otherwise the
+#   advertisement is aborted.
 #
-# 本脚本 stdout/stderr 由 wfd.py 重定向到 platform_data/log/wfd_go.log。
-# ParentPid 轮询:主进程退出(任何方式)后 10 秒内自动关网并退出。
+# Startup state is detected by polling $pub.Status. Do NOT use the
+#   StatusChanged event: Register-ObjectEvent callbacks run in a separate
+#   dynamic-module scope, so $script: variables and param($sender,$args)
+#   never reach the main script, and the main loop would always time out
+#   and tear the network down.
+#
+# ParentPid polling: when the Relay main process exits (any way), this
+#   script stops the SoftAP and exits within 10 seconds.
+# stdout/stderr are redirected to platform_data/log/wfd_go.log by wfd.py.
+# Exit codes: 4 bad SSID, 5 short passphrase, 6 Start() threw,
+#             7 did not reach Started state.
 
 $ErrorActionPreference = "Continue"
-try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 $mutex = New-Object System.Threading.Mutex($false, "RelayWfdGo")
 if (-not $mutex.WaitOne(0)) { exit }
 
 if ($Ssid -notmatch '^(?i)DIRECT-') {
-    Write-Host ("ERR: SSID 必须以 DIRECT- 开头,收到 '{0}'" -f $Ssid)
+    Write-Output ("ERR: SSID must start with DIRECT-, got '{0}'" -f $Ssid)
     exit 4
 }
 if ($Passphrase.Length -lt 8) {
-    Write-Host ("ERR: 密码长度至少 8 字符,收到 {0} 字符" -f $Passphrase.Length)
+    Write-Output ("ERR: passphrase must be at least 8 chars, got {0}" -f $Passphrase.Length)
     exit 5
 }
 
@@ -40,7 +52,6 @@ if ($Passphrase.Length -lt 8) {
 [void][Windows.Security.Credentials.PasswordCredential, Windows.Security.Credentials, ContentType = WindowsRuntime]
 
 function Wait-PubStatus($pub, $sec) {
-    # 轮询 Status:Started → 成功;Aborted → 失败;超时返回当前状态
     $deadline = (Get-Date).AddSeconds($sec)
     while ((Get-Date) -lt $deadline) {
         $st = [string]$pub.Status
@@ -59,47 +70,47 @@ $cred = New-Object Windows.Security.Credentials.PasswordCredential
 $cred.Password = $Passphrase
 $ls.Passphrase = $cred
 
-Write-Host ("INFO: 启动 Legacy SoftAP SSID={0} pid={1}" -f $Ssid, $PID)
+Write-Output ("INFO: starting Legacy SoftAP SSID={0} pid={1}" -f $Ssid, $PID)
 try {
     $pub.Start()
 } catch {
-    Write-Host ("ERR: Start() 异常: {0}" -f $_.Exception.Message)
+    Write-Output ("ERR: Start() threw: {0}" -f $_.Exception.Message)
     exit 6
 }
 
 $r = Wait-PubStatus $pub 20
 if ($r -ne "Started") {
-    Write-Host ("ERR: 启动失败 Status={0}" -f $r)
-    Write-Host "     常见原因:密码<8字符 / SSID 不合规 / 驱动不支持 Wi-Fi Direct SoftAP"
-    Write-Host "     检查命令:netsh wlan show drivers"
+    Write-Output ("ERR: start failed, Status={0}" -f $r)
+    Write-Output "     common causes: passphrase < 8 chars / SSID not DIRECT- prefixed /"
+    Write-Output "     driver does not support Wi-Fi Direct SoftAP"
+    Write-Output "     check with: netsh wlan show drivers"
     try { $pub.Stop() } catch {}
     exit 7
 }
-Write-Host ("OK: Legacy SoftAP 已启动 SSID={0}" -f $Ssid)
+Write-Output ("OK: Legacy SoftAP started SSID={0}" -f $Ssid)
 
-# 守护循环:ParentPid 退出→停止;意外停止→自动重启
 try {
     while ($true) {
         Start-Sleep -Seconds 10
         if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
         $st = [string]$pub.Status
         if ($st -ne "Started") {
-            Write-Host ("WARN: SoftAP 状态={0},尝试重启" -f $st)
+            Write-Output ("WARN: SoftAP status={0}, restarting" -f $st)
             try {
                 $pub.Start()
             } catch {
-                Write-Host ("ERR: 重启 Start() 异常: {0}" -f $_.Exception.Message)
+                Write-Output ("ERR: restart Start() threw: {0}" -f $_.Exception.Message)
                 break
             }
             $r = Wait-PubStatus $pub 15
             if ($r -ne "Started") {
-                Write-Host ("ERR: 重启失败 Status={0},退出" -f $r)
+                Write-Output ("ERR: restart failed, Status={0}, exiting" -f $r)
                 break
             }
-            Write-Host "OK: SoftAP 已重新启动"
+            Write-Output "OK: SoftAP restarted"
         }
     }
 } finally {
     try { $pub.Stop() } catch {}
-    Write-Host "INFO: Legacy SoftAP 已停止,进程退出"
+    Write-Output "INFO: Legacy SoftAP stopped, exiting"
 }
