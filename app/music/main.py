@@ -12,9 +12,7 @@ from . import scanner
 M = None
 log = None
 MUSIC_DB = None
-
 bp = Blueprint("music", __name__)
-
 MIME = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "wav": "audio/wav", "ogg": "audio/ogg"}
 PAGE_SIZE = 100
 HOLD_GAP = 10
@@ -43,8 +41,9 @@ def init(m, ast=None):
 
 def _init_db():
     M.dbq(MUSIC_DB, """CREATE TABLE IF NOT EXISTS files(
-        fid TEXT PRIMARY KEY, name TEXT, title TEXT DEFAULT '', artist TEXT DEFAULT '',
-        path TEXT, ext TEXT, size INTEGER, mtime REAL, seconds REAL)""")
+        fid TEXT PRIMARY KEY, name TEXT, title TEXT DEFAULT '',
+        artist TEXT DEFAULT '', path TEXT, ext TEXT, size INTEGER,
+        mtime REAL, seconds REAL)""")
     M.dbq(MUSIC_DB, """CREATE TABLE IF NOT EXISTS progress(
         user TEXT, fid TEXT, progress REAL DEFAULT 0, ts REAL,
         PRIMARY KEY(user, fid))""")
@@ -146,9 +145,10 @@ def music_list():
         args = [like, like, like]
     try:
         total = int(M.dbq(MUSIC_DB, "SELECT COUNT(*) FROM files" + where, args)[0][0])
-        totsec = M.dbq(MUSIC_DB, "SELECT IFNULL(SUM(seconds),0) FROM files" + where, args)[0][0] or 0
+        totsec = M.dbq(MUSIC_DB, "SELECT IFNULL(SUM(seconds),0) FROM files" + where,
+                       args)[0][0] or 0
         rows = M.dbq(MUSIC_DB, "SELECT fid,title,artist,name,ext,size,seconds FROM files"
-                               + where + _SORT_SQL + " LIMIT ? OFFSET ?",
+                     + where + _SORT_SQL + " LIMIT ? OFFSET ?",
                      args + [PAGE_SIZE, (page - 1) * PAGE_SIZE])
     except Exception:
         log.exception("music list")
@@ -162,7 +162,8 @@ def music_list():
         if secs:
             bits.append(fmt_len(secs))
         bits.append(human(size))
-        chip = ("<span class='chip'>%s</span>" % esc(str(ext).lstrip(".").upper())) if ext else ""
+        chip = ("<span class='chip'>%s</span>"
+                % esc(str(ext).lstrip(".").upper())) if ext else ""
         items += (f"<a class='litem' href='/music/play/{esc(fid)}'>"
                   f"<div class='fname'>{esc(disp)}{chip}</div>"
                   f"<div class='fmeta'>{esc(' · '.join(bits))}</div></a>")
@@ -178,7 +179,6 @@ def music_list():
         if page < pages:
             pager += "<a class='btn2' href='/music?q=%s&amp;page=%d'>下一页 ›</a>" % (
                 quote(q, safe=""), page + 1)
-
         pager += "</span></div>"
     hours, mins = int(totsec // 3600), int(totsec % 3600 // 60)
     sumline = "共 %d 首" % total + (" · 总时长 %d 小时 %d 分" % (hours, mins) if total else "")
@@ -195,30 +195,45 @@ def music_list():
     return _shell("Music", body)
 
 
+# 进度保存(白屏修复):原先 pause/ended/切后台/离开页面 4 处保存里有 3 处走
+# 同步 XHR(open 第三参 true/false 误用与显式 false),冻结主线程导致页面切换白屏;
+# 且新版 Chrome 会静默丢弃卸载阶段的同步 XHR,离开页那一刻的进度根本没存上。
+# 现改为:卸载类保存优先 navigator.sendBeacon(浏览器专为此设计:不阻塞、
+# 导航不取消、自动携带 cookie),依次回退 fetch(keepalive)→异步 XHR,
+# 任何路径都不阻塞主线程;pause 监听改为显式匿名函数,
+# 避免浏览器把 event 对象传进 sv 当作参数(旧代码因此每次暂停都走同步 XHR)。
+# 替换令牌 __FID__/__AUTO__/__NEXT__/__TICK__/__GAP__/__RESUME__ 与原先一致,
+# music_play 中的 .replace(...) 调用无需改动。
 _PLAY_JS = ("<script>(function(){"
             "var a=document.getElementById('au');if(!a)return;"
-            "var lastT=-1,lastSend=0,resume=__RESUME__,fid='__FID__',auto=__AUTO__,"
-            "nxt=__NEXT__,seeked=false;"
-            "function sv(sync){var t=Math.round(a.currentTime||0);if(t===lastT)return;lastT=t;"
-            "var x=new XMLHttpRequest();x.open('POST','/music/hold',!!sync);"
+            "var lastT=-1,lastSend=0,fid='__FID__',auto=__AUTO__,nxt=__NEXT__,seeked=false;"
+            "function sv(unload){"
+            "var t=Math.round(a.currentTime||0);if(t===lastT)return;lastT=t;"
+            "var fd='fid='+fid+'&p='+t;"
+            "try{if(navigator.sendBeacon){"
+            "navigator.sendBeacon('/music/hold',"
+            "new Blob([fd],{type:'application/x-www-form-urlencoded'}));return;}"
+            "}catch(e){}"
+            "try{fetch('/music/hold',{method:'POST',body:fd,keepalive:true,"
+            "headers:{'Content-Type':'application/x-www-form-urlencoded'}})"
+            ".catch(function(){});return;}catch(e){}"
+            "var x=new XMLHttpRequest();x.open('POST','/music/hold',true);"
             "x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
-            "x.send('fid='+fid+'&p='+t);}"
+            "x.send(fd);}"
             "a.addEventListener('timeupdate',function(){var n=new Date().getTime();"
-            "if(n-lastSend>=__TICK__000){lastSend=n;sv();}},false);"
-            "a.addEventListener('pause',sv,false);"
-            "a.addEventListener('ended',function(){sv(true);if(auto&&nxt)location.href=nxt;},false);"
+            "if(n-lastSend>=__TICK__000){lastSend=n;sv(false);}},false);"
+            "a.addEventListener('pause',function(){sv(false);},false);"
+            "a.addEventListener('ended',function(){sv(true);"
+            "if(auto&&nxt)location.href=nxt;},false);"
             "document.addEventListener('visibilitychange',function(){"
             "if(document.hidden)sv(true);},false);"
-            "window.addEventListener('pagehide',function(){"
-            "var x=new XMLHttpRequest();x.open('POST','/music/hold',false);"
-            "x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
-            "x.send('fid='+fid+'&p='+Math.round(a.currentTime||0));},false);"
+            "window.addEventListener('pagehide',function(){sv(true);},false);"
             "var e=document.getElementById('aerr');"
             "a.addEventListener('error',function(){if(e)e.style.display='';},false);"
             "function doSeek(){if(seeked)return;seeked=true;"
-            "try{a.currentTime=resume;}catch(err){}}"
+            "try{a.currentTime=__RESUME__;}catch(err){}}"
             "a.addEventListener('play',function(){"
-            "if(seeked||resume<=__GAP__)return;"
+            "if(seeked||__RESUME__<=__GAP__)return;"
             "a.addEventListener('canplay',doSeek,false);"
             "a.addEventListener('playing',doSeek,false);},false);"
             "})();</script>")
@@ -230,7 +245,8 @@ def music_play(fid):
     if not u:
         return M.login_page()
     M.hold_page("music")
-    row = M.dbq(MUSIC_DB, "SELECT fid,title,artist,name,seconds FROM files WHERE fid=?", (fid,))
+    row = M.dbq(MUSIC_DB, "SELECT fid,title,artist,name,seconds FROM files WHERE fid=?",
+                (fid,))
     if not row:
         return M.msg_page("音频不存在。", "/music")
     _, title, artist, name, secs = row[0]
@@ -279,8 +295,7 @@ def music_play(fid):
             f"<div class='plartist'>{esc(meta) if meta else ''}</div>"
             f"<audio id='au' controls preload='none' src='/music/audio/{esc(fid)}'></audio>"
             "<p id='aerr' class='err' style='display:none'>音频加载失败</p>"
-            + resume_tip
-            + "<div class='navbtns'>" + nav + "</div>"
+            + resume_tip + "<div class='navbtns'>" + nav + "</div>"
             f"<div class='swline'><span class='tip'>连播:{'<b>开</b>' if auto else '<b>关</b>'}"
             f"</span><span>{swbtn}</span></div>"
             + M.REOPEN_TIP + M.FOOTER + js)
@@ -365,20 +380,21 @@ def admin_music():
     body = (M.back_btn("/admin") + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
             + f"<p>共 {n} 首 · {hours} 小时 {mins} 分 · 含标题 {nid3} 首"
               f"<br><span class='tip'>元数据:{mg}</span></p>"
-              "<form method='post' action='/admin/music'>"
-              "<input type='hidden' name='act' value='save'>"
-              "<h4>音乐目录（每行一个）</h4>"
-              f"<textarea name='folders' rows='4'>{esc(folders)}</textarea>"
-              "<button type='submit'>保存并扫描</button></form>"
-              "<h4>操作</h4><p>"
-              "<form method='post' action='/admin/music' style='display:inline'>"
-              "<input type='hidden' name='act' value='scan'>"
-              "<button class='mini'>扫描</button></form> "
-              "<form method='post' action='/admin/music' style='display:inline'>"
-              "<input type='hidden' name='act' value='clearhold'>"
-              "<button class='mini'>清空进度与偏好</button></form></p>"
-              "<p class='tip'><a href='/admin'>返回管理中心</a> · "
-              "<a href='/music'>打开 Music</a></p>" + M.FOOTER)
+            "<form method='post' action='/admin/music'>"
+            "<input type='hidden' name='act' value='save'>"
+            "<h4>音乐目录（每行一个）</h4>"
+            f"<textarea name='folders' rows='4'>{esc(folders)}</textarea>"
+            "<button type='submit'>保存并扫描</button></form>"
+            "<h4>操作</h4><p>"
+            "<form method='post' action='/admin/music' style='display:inline'>"
+            "<input type='hidden' name='act' value='scan'>"
+            "<button class='mini'>扫描</button></form> "
+            "<form method='post' action='/admin/music' style='display:inline'>"
+            "<input type='hidden' name='act' value='clearhold'>"
+            "<button class='mini'>清空进度与偏好</button></form></p>"
+            "<p class='tip'><a href='/admin'>返回管理中心</a> · "
+            "<a href='/music'>打开 Music</a></p>"
+            + M.FOOTER)
     return (f"<!doctype html><html><head><meta charset='utf-8'>{M.STYLE}"
             f"<title>Music</title></head><body><h3>Music</h3>{body}</body></html>")
 

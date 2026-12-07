@@ -274,11 +274,16 @@ def register(app):
             elif act == "wfdoff":
                 _ok, msg = wfd.stop()
             elif act == "savenet":
-                db.set_setting("relay_go_ssid",
-                               (request.form.get("ssid", "").strip() or "Relay-Direct")[:32])
-                db.set_setting("relay_go_pass",
-                               (request.form.get("pass", "").strip() or "relay12345")[:63])
-                msg = "已保存,重启网络后生效"
+                s = request.form.get("ssid", "").strip() or config.WFD_SSID_DEFAULT
+                if not s.lower().startswith("direct-"):
+                    s = "DIRECT-" + s
+                p = request.form.get("pass", "").strip() or config.WFD_PASS_DEFAULT
+                if len(p) < 8:
+                    msg = "密码至少 8 字符,未保存"
+                else:
+                    db.set_setting("relay_go_ssid", s[:32])
+                    db.set_setting("relay_go_pass", p[:63])
+                    msg = "已保存,重启网络后生效"
             elif act == "mode":
                 m = request.form.get("mode", "probe")
                 if m in ("probe", "hijack", "pass"):
