@@ -29,6 +29,7 @@ STYLE = ("<style>"
          ".chip{display:inline-block;background:#dbeafe;color:#1d4ed8;border-radius:10px;"
          "padding:2px 10px;font-size:13px}"
          ".chip.red{background:#fee2e2;color:#991b1b}.chip.green{background:#dcfce7;color:#166534}"
+          ".chip.orange{background:#fef3c7;color:#92400e}"
          ".mcard{display:flex;align-items:center;background:#fff;border-radius:14px;padding:16px;"
          "margin:8px 0;text-decoration:none;color:#1f2937;box-shadow:0 1px 3px rgba(0,0,0,.08)}"
          ".mcard .mn{font-size:17px;font-weight:600}"
@@ -74,12 +75,6 @@ def back_btn(path):
     return "<a class='btn' href='%s'>‹ 返回</a>" % path
 
 
-def hold_loc_js(u):
-    """滚动位置保持(按 路径+参数 分键):
-    - 滚动停顿 1.5s 或离开页面时上报;
-    - 载入后 300ms 与 window.load 各尝试恢复一次(大图页面二次兜底)。"""
-    if not u:
-        return ""
 def hold_loc_js(u):
     """滚动位置保持(按 路径+参数 分键):
     - 滚动停顿 1.5s / 页面隐藏 / 离开页面 时上报(后两者为同步请求);

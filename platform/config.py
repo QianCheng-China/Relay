@@ -11,7 +11,7 @@ APPS_JSON = os.path.join(BASE_DIR, "apps.json")
 
 RELAY_VERSION = "3.2"
 CODENAME = "CTU"
-BUILD = 60
+BUILD = 61
 
 ADMIN_PASSWORD = "admin123"  # 部署后修改
 HTTP_PORT = 80

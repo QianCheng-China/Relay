@@ -39,6 +39,7 @@ def init_common_db():
     dbq(COMMON_DB, "CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT DEFAULT '')")
     dbq(COMMON_DB, "CREATE TABLE IF NOT EXISTS ip_sessions("
                    "ip TEXT PRIMARY KEY, username TEXT NOT NULL, ts REAL)")
+    _migrate_old_ip_sessions()
     if not dbq(COMMON_DB, "SELECT v FROM settings WHERE k='hijack_domains'"):
         dbq(COMMON_DB, "INSERT INTO settings(k,v) VALUES('hijack_domains','')")
 
@@ -58,6 +59,24 @@ def set_setting(key, value):
 
 # ---- IP 会话(认证 WebView 不持久化 Cookie 时的登录兜底) ----
 _ips_refresh = {}
+
+
+def _migrate_old_ip_sessions():
+    """清理旧版按裸 IPv4 存的会话行。
+
+    旧版 ip_sessions 键是纯 IP(如 "192.168.137.50"),新版用 MAC
+    (如 "aa:bb:cc:dd:ee:ff")。启动时删除不含 ":" 的旧行,强制各端
+    重新登录一次,避免 DHCP 复用导致的账号串号。
+    """
+    try:
+        rows = dbq(COMMON_DB, "SELECT ip FROM ip_sessions", ())
+        old_keys = [r[0] for r in rows if ":" not in (r[0] or "")]
+        for k in old_keys:
+            dbq(COMMON_DB, "DELETE FROM ip_sessions WHERE ip=?", (k,))
+        if old_keys:
+            plog().info("已清理 %d 条旧版 IP 会话(强制重新登录)", len(old_keys))
+    except Exception:
+        pass
 
 
 def ip_session_set(ip, user):

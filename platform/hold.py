@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import threading
 import time
-from flask import request
+from flask import request, g
 from . import db, loader
 from .session import current_user
 
@@ -49,31 +49,40 @@ def register(app):
             pass
         return ("", 204)
 
-    @app.before_request
-    def track_module_url():
+    @app.after_request
+    def track_module_url(resp):
         try:
             if request.method != "GET":
-                return
+                return resp
+            ct = resp.content_type or ""
+            if "text/html" not in ct:
+                return resp
+            if resp.status_code != 200:
+                return resp
+            if getattr(g, "schedule_blocked", False):
+                return resp
             p = request.path
-            if p.startswith("/hold") or p in ("/health", "/favicon.ico", "/logout",
-                                              "/unbind", "/password"):
-                return
+            if p.startswith("/hold") or p in ("/health", "/favicon.ico", "/login",
+                                              "/logout", "/unbind", "/password",
+                                              "/admin"):
+                return resp
             prefixes = loader.hold_prefixes()
             if not any(p == pf or p.startswith(pf + "?") or p.startswith(pf + "/")
                        for pf in prefixes):
-                return
+                return resp
             u = current_user()
             if not u:
-                return
+                return resp
             qs = request.query_string.decode("utf-8", "ignore")
             url = p + (("?" + qs) if qs else "")
             if len(url) > 300:
-                return
+                return resp
             with _last_url_lock:
                 if _last_url_mem.get(u) == url:
-                    return
+                    return resp
                 _last_url_mem[u] = url
             db.dbq(db.COMMON_DB, "UPDATE accounts SET last_url=?, last_loc_ts=? WHERE username=?",
                    (url, time.time(), u))
         except Exception:
             pass
+        return resp

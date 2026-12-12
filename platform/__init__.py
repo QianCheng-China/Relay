@@ -76,6 +76,7 @@ def bootstrap():
     log = plog()
     log.info("=" * 46)
     db.migrate_legacy()
+    wfd.cleanup_if_disabled()
     app = create_app()
     loader.start_backgrounds()
     atexit.register(wfd.shutdown)  # 退出时终止 GO 承载进程,防止孤儿网络

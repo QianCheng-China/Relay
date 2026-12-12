@@ -1,239 +1,254 @@
 # -*- coding: utf-8 -*-
-"""DNS 劫持服务(0.0.0.0:53,UDP+TCP)。
-劫持范围:仅 Relay 直连网络网段内的客户端;教师机与其他网络一律转发。"""
+"""Relay DNS 劫持服务。
+
+位置: relay/platform/network/dns_server.py
+
+与 admin.py(/admin/dns) 的接口约定(必须一致,否则管理页报错):
+    dns_mode()          -> str  "probe" | "hijack" | "pass"
+    dns_log_snapshot()  -> [(ts, src_ip, qname, hijacked_bool), ...]
+    start() / stop()
+
+三种模式(db 设置 "dns_mode",管理页可切换):
+    hijack 封闭(默认): 出站白名单之外全部劫持到门户。正式封闭网络用这个。
+    probe  观察: 劫持 config.PROBE_HOSTS(各厂商门户探测域名,保证弹认证页)
+                 + 管理页"劫持名单";其余域名真实转发并记录,
+                 用于观察平板都在访问什么,再决定把谁加进劫持名单。
+    pass   放行: 全部转发,不做任何劫持。
+
+域名优先级(每次查询实时读库,管理页改动即时生效):
+    1) 出站白名单(config.outbound_whitelist + 内置 NTP 等) 永远转发
+    2) db "hijack_domains"(管理页"自定义劫持域名")          永远劫持
+    3) 其余域名按 dns_mode 默认行为
+
+绑定 127.0.0.1:53,与 ICS 占用的 192.168.137.1:53 不冲突;
+网卡 DNS 接管/恢复/守护由 wfd_go.ps1 完成(-Portal 默认开启)。
+
+注意: 接管后服务器自身解析也经过本模块(网卡 DNS=127.0.0.1),
+AI/NTP 必须在白名单内,否则平台自身出站会断。
+"""
 import socket
-import socketserver
-import struct
 import threading
-import time
+import time as _time
+from collections import deque
 
-try:
-    import dnslib
-    from dnslib import DNSRecord, RR, QTYPE, A
-except ImportError:
-    dnslib = None
+from dnslib import A, DNSRecord, QTYPE, RR
+from dnslib.server import BaseResolver, DNSServer, DNSLogger, TCPServer, UDPServer
+from socketserver import ThreadingMixIn
 
-from ..config import DNS_BIND, DNS_UPSTREAM, PROBE_HOSTS
 from .. import db
-from . import wfd        # 修复:wfd 是 platform.network.wfd,只能从本包导入
+from .. import config
 from ..logsetup import main as plog
 
-_dns_log = []
-_dns_log_lock = threading.Lock()
-_mode_cache = {"v": "probe", "ts": 0.0}
-_hijack_cache = {"ts": 0.0, "exact": set(), "suffix": []}
+DNS_BIND = "127.0.0.1"        # 本机回环(不要改成 0.0.0.0,会与 ICS 的 53 冲突)
+DNS_PORT = 53
+DNS_UPSTREAM = "223.5.5.5"    # 转发流量的真实上游
+PORTAL_IP_DEFAULT = "192.168.137.1"   # 热点网关(Windows 移动热点默认)
+
+# 内置出站白名单:AI + NTP(时间同步)。config.outbound_whitelist 会与之合并。
+_DEFAULT_WL = {
+    "open.bigmodel.cn",
+    "time.windows.com",
+    "time.aliyun.com",
+    "ntp.aliyun.com",
+    "ntp.tencent.com",
+    "cn.pool.ntp.org",
+}
+
+_servers = []
+_start_lock = threading.Lock()
+
+_log = deque(maxlen=120)
+_log_lock = threading.Lock()
 
 
-def available():
-    return dnslib is not None
+# ------------------------------------------------------------
+# 名单/模式(实时读库,管理页改动即时生效)
+# ------------------------------------------------------------
+def _whitelist():
+    """出站白名单 = config.outbound_whitelist ∪ 内置(AI/NTP)。"""
+    wl = set(_DEFAULT_WL)
+    try:
+        cw = getattr(config, "outbound_whitelist", None)
+        if cw:
+            wl |= set(cw)
+    except Exception:
+        pass
+    return wl
 
 
-def _log_dns(ip, host, hij):
-    with _dns_log_lock:
-        _dns_log.append((time.time(), ip, host, hij))
-        del _dns_log[:-200]
+def _hijack_list():
+    raw = db.get_setting("hijack_domains", "") or ""
+    out = set()
+    for ln in raw.splitlines():
+        ln = ln.strip().lower()
+        if ln:
+            out.add(ln)
+    return out
 
 
-def dns_log_snapshot(n=60):
-    with _dns_log_lock:
-        return list(_dns_log[-n:])
+def _probe_hosts():
+    """门户探测域名(config.PROBE_HOSTS)。probe 模式下必须劫持,否则不弹窗。"""
+    try:
+        ph = getattr(config, "PROBE_HOSTS", None)
+        if ph:
+            return set(ph)
+    except Exception:
+        pass
+    return set()
 
 
 def dns_mode():
-    now = time.time()
-    if now - _mode_cache["ts"] > 30:
-        _mode_cache["v"] = db.get_setting("dns_mode", "probe")
-        _mode_cache["ts"] = now
-    return _mode_cache["v"]
+    """默认 hijack:本产品是封闭认证网络,不开劫持就没有门户。"""
+    m = db.get_setting("dns_mode", "hijack") or "hijack"
+    return m if m in ("probe", "hijack", "pass") else "hijack"
 
 
-def custom_hijacks():
-    now = time.time()
-    if now - _hijack_cache["ts"] > 60:
-        ex, su = set(), []
-        for line in db.get_setting("hijack_domains", "").splitlines():
-            d = line.strip().lower().lstrip(".")
-            if not d:
-                continue
-            if d.startswith("*."):
-                su.append("." + d[2:])
-            else:
-                ex.add(d)
-        _hijack_cache["ts"] = now
-        _hijack_cache["exact"] = ex
-        _hijack_cache["suffix"] = su
-    return _hijack_cache["exact"], _hijack_cache["suffix"]
-
-
-def _answer_ip(client_ip):
-    gip = wfd.go_ip()
-    if gip:
-        return gip
+def _portal_ip():
+    """优先取管理页手动覆盖,失败用默认值。"""
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            s.connect((client_ip or "192.168.173.2", 9))
-            ip = s.getsockname()[0]
-            if ip and not ip.startswith("127."):
-                return ip
-        finally:
-            s.close()
+        from .. import db as _db
+        v = _db.get_setting("relay_portal_ip", "").strip()
+        if v and not v.startswith("169.254"):
+            return v
     except Exception:
         pass
-    return "192.168.173.1"
-
-
-def _same_subnet(a, b):
     try:
-        return ".".join(a.split(".")[:3]) == ".".join(b.split(".")[:3])
+        from . import wfd
+        ip = wfd.go_ip()
+        if ip and not ip.startswith("169.254"):
+            return ip
     except Exception:
-        return False
+        pass
+    return PORTAL_IP_DEFAULT
 
 
-def should_hijack(client_ip, host):
-    if not host or dnslib is None:
-        return False
-    gip = wfd.go_ip()
-    if not gip or not _same_subnet(client_ip, gip):
-        return False
-    h = host.lower().rstrip(".")
-    mode = dns_mode()
-    if mode == "pass":
-        return False
-    if mode == "hijack":
-        return True
-    if h in PROBE_HOSTS:
-        return True
-    ex, su = custom_hijacks()
-    if h in ex:
-        return True
-    for s in su:
-        if h.endswith(s):
+def _match(name, names):
+    for w in names:
+        if name == w or name.endswith("." + w):
             return True
     return False
 
 
-def _mk_reply(q, hij, ip):
-    r = q.reply()
-    if hij and q.q.qtype == QTYPE.A:
-        r.add_answer(RR(q.q.qname, QTYPE.A, rdata=A(ip), ttl=10))
-    return r
+# ------------------------------------------------------------
+# 查询日志(供 /admin/dns 表格展示)
+# ------------------------------------------------------------
+def _log_append(src, name, hij):
+    with _log_lock:
+        _log.append((_time.time(), src, name, hij))
 
 
-def _forward_udp(data):
+def dns_log_snapshot():
+    with _log_lock:
+        return list(_log)
+
+
+# ------------------------------------------------------------
+# 上游转发
+# ------------------------------------------------------------
+def _upstream(data):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(5)
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(4)
         s.sendto(data, (DNS_UPSTREAM, 53))
-        payload, _a = s.recvfrom(65535)
+        return s.recvfrom(4096)[0]
+    finally:
         s.close()
-        return payload
-    except Exception:
-        return None
 
 
-def _forward_tcp(data):
-    try:
-        s = socket.create_connection((DNS_UPSTREAM, 53), timeout=4)
-        s.sendall(struct.pack(">H", len(data)) + data)
-        hdr = b""
-        while len(hdr) < 2:
-            c = s.recv(2 - len(hdr))
-            if not c:
-                return None
-            hdr += c
-        ln = struct.unpack(">H", hdr)[0]
-        buf = b""
-        while len(buf) < ln:
-            c = s.recv(min(65535, ln - len(buf)))
-            if not c:
-                break
-            buf += c
-        s.close()
-        return buf if len(buf) == ln else None
-    except Exception:
-        return None
-
-
-class _TUDP(socketserver.ThreadingUDPServer):
-    allow_reuse_address = True
-
-
-class _TTCP(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
-
-
-class UDPH(socketserver.BaseRequestHandler):
-    def handle(self):
-        if not dnslib:
-            return
-        data, sock = self.request
+# ------------------------------------------------------------
+# 解析器
+# ------------------------------------------------------------
+class _Resolver(BaseResolver):
+    def resolve(self, request, handler):
+        name = str(request.q.qname).lower().rstrip(".")
         try:
-            q = DNSRecord.parse(data)
+            src = handler.client_address[0]
         except Exception:
-            return
-        host = str(q.q.qname).rstrip(".").lower() if q.questions else ""
-        hij = should_hijack(self.client_address[0], host)
-        _log_dns(self.client_address[0], host, hij)
-        if hij:
-            payload = _mk_reply(q, True, _answer_ip(self.client_address[0])).pack()
+            src = ""
+
+        wl = _whitelist()
+        hj = _hijack_list()
+        mode = dns_mode()
+
+        if _match(name, wl):
+            hij = False                       # 出站白名单:永远转发
+        elif _match(name, hj):
+            hij = True                        # 管理页劫持名单:永远劫持
+        elif mode == "hijack":
+            hij = True                        # 封闭:其余全部劫持
+        elif mode == "probe":
+            hij = _match(name, _probe_hosts())  # 观察:探测域名必劫持(弹窗)
         else:
-            payload = _forward_udp(data)
-        if not payload:
-            payload = _mk_reply(q, False, "").pack()
-        try:
-            sock.sendto(payload, self.client_address)
-        except Exception:
-            pass
+            hij = False                       # pass:全部转发
+
+        _log_append(src, name, hij)
+
+        if not hij:
+            try:
+                return DNSRecord.parse(_upstream(request.pack()))
+            except Exception:
+                return request.reply()
+
+        # 劫持:A 记录 -> 门户网关
+        reply = request.reply()
+        if request.q.qtype == QTYPE.A:
+            reply.add_answer(RR(request.q.qname, QTYPE.A,
+                                rdata=A(_portal_ip()), ttl=10))
+        # 非 A(AAAA/HTTPS)一律空应答,堵 IPv6/DoH 旁路
+        return reply
 
 
-class TCPH(socketserver.BaseRequestHandler):
-    def handle(self):
-        if not dnslib:
-            return
-        try:
-            hdr = b""
-            while len(hdr) < 2:
-                c = self.request.recv(2 - len(hdr))
-                if not c:
-                    return
-                hdr += c
-            ln = struct.unpack(">H", hdr)[0]
-            data = b""
-            while len(data) < ln:
-                c = self.request.recv(min(65535, ln - len(data)))
-                if not c:
-                    return
-                data += c
-        except Exception:
-            return
-        try:
-            q = DNSRecord.parse(data)
-        except Exception:
-            return
-        host = str(q.q.qname).rstrip(".").lower() if q.questions else ""
-        hij = should_hijack(self.client_address[0], host)
-        _log_dns(self.client_address[0], host, hij)
-        if hij:
-            payload = _mk_reply(q, True, _answer_ip(self.client_address[0])).pack()
-        else:
-            payload = _forward_tcp(data)
-        if not payload:
-            payload = _mk_reply(q, False, "").pack()
-        try:
-            self.request.sendall(struct.pack(">H", len(payload)) + payload)
-        except Exception:
-            pass
+# ------------------------------------------------------------
+# 服务生命周期
+# ------------------------------------------------------------
+def _pick(cls):
+    """兼容新旧 dnslib:新版内置 ThreadingMixIn,旧版动态包一层。"""
+    if issubclass(cls, ThreadingMixIn):
+        return cls
+    return type("Threaded" + cls.__name__, (ThreadingMixIn, cls),
+                {"daemon_threads": True})
 
 
 def start():
-    if not dnslib:
-        plog().error("dnslib 未安装,DNS 服务未启动")
-        return
-    for cls, h, tag in ((_TUDP, UDPH, "UDP"), (_TTCP, TCPH, "TCP")):
+    """启动 UDP+TCP 两个监听(线程化,幂等)。"""
+    with _start_lock:
+        if _servers:
+            return 2
+        quiet = DNSLogger("-request,-reply,-truncated")
+        n = 0
         try:
-            srv = cls((DNS_BIND, 53), h)
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            plog().info("DNS(%s) %s:53 已启动", tag, DNS_BIND)
-        except OSError as e:
-            plog().error("DNS(%s) 启动失败:%s", tag, e)
+            d = DNSServer(_Resolver(), address=DNS_BIND, port=DNS_PORT,
+                          server=_pick(UDPServer), logger=quiet)
+            threading.Thread(target=d.start, daemon=True).start()
+            _servers.append(d)
+            n += 1
+            plog().info("DNS(UDP) %s:%d 已启动,模式=%s,劫持目标=%s",
+                        DNS_BIND, DNS_PORT, dns_mode(), _portal_ip())
+        except Exception as e:
+            plog().error("DNS(UDP) 启动失败:%s(检查 53 端口占用)", str(e)[:120])
+        try:
+            d2 = DNSServer(_Resolver(), address=DNS_BIND, port=DNS_PORT,
+                           tcp=True, server=_pick(TCPServer), logger=quiet)
+            threading.Thread(target=d2.start, daemon=True).start()
+            _servers.append(d2)
+            n += 1
+            plog().info("DNS(TCP) %s:%d 已启动", DNS_BIND, DNS_PORT)
+        except Exception as e:
+            plog().error("DNS(TCP) 启动失败:%s", str(e)[:120])
+        return n
+
+
+def stop():
+    with _start_lock:
+        while _servers:
+            s = _servers.pop()
+            try:
+                s.stop()
+            except Exception:
+                pass
+
+
+# 兼容不同调用名
+start_dns = start
+stop_dns = stop
+main = start

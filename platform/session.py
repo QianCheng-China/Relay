@@ -7,7 +7,7 @@ import threading
 import time
 from flask import g, request
 from .config import COOKIE_USER, COOKIE_DEV, COMMON_DB, ADMIN_PASSWORD, _NOWIN
-from .db import dbq, ip_session_get
+from .db import dbq, ip_session_get, ip_session_set
 
 _mac_cache = {}
 _mac_lock = threading.Lock()
@@ -72,6 +72,22 @@ def device_id():
     return "c:" + g.new_dev
 
 
+def session_key():
+    """免 Cookie 兜底会话的键:MAC 优先(跨 DHCP 稳定),IP 回退。
+
+    MAC 优于裸 IP 的原因:教室 DHCP 会把同一 IP 复用到不同平板,
+    按 IP 查会话会导致账号串号(平板 A 登录后,平板 B 拿到同 IP
+    就被当作 A)。MAC 是设备级标识,不受 DHCP 影响。
+    """
+    ip = request.remote_addr or ""
+    if not ip or ip.startswith("127.") or ip == "::1":
+        return ip
+    mac = get_mac(ip)
+    if mac:
+        return mac
+    return ip
+
+
 def current_user():
     ip = request.remote_addr or ""
     u = request.cookies.get(COOKIE_USER)
@@ -82,7 +98,8 @@ def current_user():
                 return u
         except Exception:
             pass
-    su = ip_session_get(ip)
+    sk = session_key()
+    su = ip_session_get(sk)
     if su:
         try:
             if dbq(COMMON_DB, "SELECT 1 FROM accounts WHERE username=?", (su,)):

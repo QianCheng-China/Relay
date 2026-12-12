@@ -292,6 +292,8 @@ def register(app):
             if not u or admin_ok():
                 return
             if not is_open(key):
+                from flask import g
+                g.schedule_blocked = True
                 return _gate_page(key)
         except Exception:
             return

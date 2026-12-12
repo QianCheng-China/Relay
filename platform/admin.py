@@ -4,7 +4,9 @@ import subprocess
 import time
 from datetime import datetime
 from html import escape as esc
+
 from flask import make_response, redirect, request
+
 from . import config, db, loader, autostart
 from .config import _NOWIN
 from .session import admin_ok, admin_token
@@ -114,7 +116,8 @@ def _apps_tab():
         rows += ("<tr><td>%s</td><td>%s<br><span class='tip'>%s</span></td>"
                  "<td class='tip'>%s</td><td class='tip'>%s</td></tr>"
                  % (chip, esc(m["name"]), esc(m["key"]),
-                    esc(m["version"] or "-"), esc(m["err"] or m["data_dir"])))
+                    esc(m["version"] or "-"),
+                    esc(m["err"] or m["data_dir"])))
         if m["status"] != "ok":
             rows += "<tr><td></td><td colspan='3'>%s</td></tr>" % detail
     return ("<p class='tip'>apps.json:%s</p>"
@@ -147,6 +150,7 @@ def _clients(gip):
 
 
 def register(app):
+
     @app.route("/admin", methods=["GET", "POST"])
     def admin():
         if request.method == "POST":
@@ -164,7 +168,8 @@ def register(app):
             tab = "general"
         bar = "<div class='tabs'>" + "".join(
             "<a class='%s' href='/admin?tab=%s'>%s</a>"
-            % ("on" if t[0] == tab else "", t[0], esc(t[1])) for t in tabs) + "</div>"
+            % ("on" if t[0] == tab else "", t[0], esc(t[1]))
+            for t in tabs) + "</div>"
         if tab == "general":
             content = _general()
         elif tab == "schedule":
@@ -175,9 +180,10 @@ def register(app):
         else:
             meta = next(m for m in loader.ok_apps() if m["key"] == tab)
             content = ("<iframe src='%s' style='width:100%%;height:78vh;border:0;"
-                       "border-radius:10px;background:#fff'></iframe>" % esc(meta["admin_path"]))
-        return ui.shell("管理", ui.back_btn("/home") + "<h3>管理中心</h3>" + bar + content
-                        + ui.FOOTER)
+                       "border-radius:10px;background:#fff'></iframe>"
+                       % esc(meta["admin_path"]))
+        return ui.shell("管理", ui.back_btn("/home") + "<h3>管理中心</h3>"
+                        + bar + content + ui.FOOTER)
 
     @app.route("/admin/users", methods=["POST"])
     def admin_users():
@@ -200,7 +206,8 @@ def register(app):
                            (p, u))
             elif act == "resetbind":
                 u = request.form.get("u", "").strip()
-                db.dbq(db.COMMON_DB, "UPDATE accounts SET device_id='' WHERE username=?", (u,))
+                db.dbq(db.COMMON_DB, "UPDATE accounts SET device_id='' WHERE username=?",
+                       (u,))
             elif act == "del":
                 db.dbq(db.COMMON_DB, "DELETE FROM accounts WHERE username=?",
                        (request.form.get("u", ""),))
@@ -211,7 +218,8 @@ def register(app):
                     if len(parts) >= 2 and parts[0] and parts[1]:
                         db.dbq(db.COMMON_DB, "INSERT OR REPLACE INTO accounts"
                                              "(username,password,created_at) VALUES(?,?,?)",
-                               (parts[0], parts[1], datetime.now().strftime("%Y-%m-%d %H:%M")))
+                               (parts[0], parts[1],
+                                datetime.now().strftime("%Y-%m-%d %H:%M")))
                         n += 1
                 plog().info("批量导入 %d 账号", n)
             elif act == "clearhold":
@@ -273,6 +281,17 @@ def register(app):
                 _ok, msg = wfd.start()
             elif act == "wfdoff":
                 _ok, msg = wfd.stop()
+            elif act == "heal":
+                _ok, msg = wfd.heal()
+            elif act == "stophotspot":
+                ok, out = wfd._run_ps1(["-StopHotspot"], timeout=30)
+                msg = "移动热点已停止" if ok else "停止失败(详见日志)"
+            elif act == "resetdns":
+                ok, out = wfd._run_ps1(["-ResetDns"], timeout=30)
+                msg = "DNS 已重置(DHCP)" if ok else "重置失败(详见日志)"
+            elif act == "diag":
+                diag_text = wfd.diag()
+                msg = "诊断已生成(见下方 / platform_data/log/net_diag.txt)"
             elif act == "savenet":
                 s = request.form.get("ssid", "").strip() or config.WFD_SSID_DEFAULT
                 if not s.lower().startswith("direct-"):
@@ -283,23 +302,39 @@ def register(app):
                 else:
                     db.set_setting("relay_go_ssid", s[:32])
                     db.set_setting("relay_go_pass", p[:63])
-                    msg = "已保存,重启网络后生效"
+                    msg = "已保存(SSID 由承载组件管理,此处仅记录)"
+            elif act == "savenet2":
+                db.set_setting("relay_bind_ics",
+                                "1" if request.form.get("bind_ics") == "1" else "0")
+                db.set_setting("relay_keep_hotspot",
+                                "1" if request.form.get("keep_hotspot") == "1" else "0")
+                pip = request.form.get("portal_ip", "").strip()
+                db.set_setting("relay_portal_ip", pip[:15] if pip else "")
+                msg = "网络设置已保存"
             elif act == "mode":
                 m = request.form.get("mode", "probe")
                 if m in ("probe", "hijack", "pass"):
                     db.set_setting("dns_mode", m)
-                    msg = "DNS 模式:%s" % m
+                    msg = "DNS 模式:%s(即时生效)" % m
             elif act == "savehijack":
                 db.set_setting("hijack_domains", request.form.get("domains", "")[:2000])
-                msg = "已保存"
+                msg = "劫持名单已保存(即时生效)"
             elif act == "addhijack":
                 d = request.form.get("d", "").strip().lower()
                 if d:
                     cur = db.get_setting("hijack_domains", "")
                     if d not in cur:
                         db.set_setting("hijack_domains", (cur + "\n" + d).strip())
-                        msg = "已加入:%s" % d
+                    msg = "已加入:%s" % d
         st = wfd.status()
+        _st_map = {"running": ("green", "运行中"), "partial": ("orange", "部分就绪"),
+                   "stopped": ("red", "已停止")}
+        st_chip, st_text = _st_map.get(st.get("state", "stopped"),
+                                       ("red", "未知"))
+        _dns_map = {"hijack-ok": ("green", "劫持"), "forwarded": ("orange", "转发"),
+                    "timeout": ("red", "超时"), "no-dhcp": ("red", "无 DHCP")}
+        dns_chip, dns_text = _dns_map.get(st.get("dns", "no-dhcp"),
+                                          ("red", "未知"))
         mode = dns_server.dns_mode()
         logrows = ""
         for ts, ip, host, hij in reversed(dns_server.dns_log_snapshot()):
@@ -309,35 +344,66 @@ def register(app):
                         "<input type='hidden' name='act' value='addhijack'>"
                         "<input type='hidden' name='d' value='%s'>"
                         "<button class='mini'>劫持</button></form></td></tr>"
-                        % (time.strftime("%H:%M:%S", time.localtime(ts)), esc(ip),
-                           esc(host[:40]), "red" if hij else "green",
-                           "劫持" if hij else "转发", esc(host)))
-        macs = _clients(st["ip"])
-        mrows = "".join("<tr><td>%s</td><td>%s</td></tr>" % (esc(a), esc(b)) for a, b in macs)
+                        % (time.strftime("%H:%M:%S", time.localtime(ts)),
+                           esc(ip), esc(host[:40]),
+                           "red" if hij else "green",
+                           "劫持" if hij else "转发",
+                           esc(host)))
+        macs = _clients(st.get("go_ip"))
+        mrows = "".join("<tr><td>%s</td><td>%s</td></tr>" % (esc(a), esc(b))
+                        for a, b in macs)
         orows = "".join("<tr><td>%s</td><td>%s</td><td class='%s'>%s</td></tr>"
                         % (esc(d), esc(ip), "tip" if s != "ok" else "chip", esc(s))
                         for d, ip, s in _probe_outbound())
-        body = (ui.back_btn("/admin") + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
+        body = (ui.back_btn("/admin")
+                + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
                 + "<h3>网络</h3>"
-                + ("<h4>Relay 直连网络</h4>"
-                   "<p><span class='chip %s'>%s</span> · SSID:%s · GO IP:%s</p>"
+                + ("<h4>DIRECT 直连网络</h4>"
+                   "<p>状态:<span class='chip %s'>%s</span> · GO IP:%s · DNS:<span class='chip %s'>%s %s</span>"
+                   " · 移动热点:%s</p>"
+                   "<p class='tip'>SSID 由本机承载组件(投屏/投影服务)管理;"
+                   "Relay 只接管 DNS/防火墙/ICS。</p>"
                    "<form method='post' action='/admin/dns' style='display:inline'>"
                    "<input type='hidden' name='act' value='wfdon'>"
-                   "<button class='mini'>启动</button></form> "
+                   "<button class='mini'>启动链路</button></form> "
                    "<form method='post' action='/admin/dns' style='display:inline'>"
                    "<input type='hidden' name='act' value='wfdoff'>"
-                   "<button class='mini'>停止</button></form></p>"
+                   "<button class='mini'>停止链路</button></form> "
+                   "<form method='post' action='/admin/dns' style='display:inline'>"
+                   "<input type='hidden' name='act' value='heal'>"
+                   "<button class='mini'>链路自愈</button></form> "
+                   "<form method='post' action='/admin/dns' style='display:inline'>"
+                   "<input type='hidden' name='act' value='stophotspot'>"
+                   "<button class='mini'>停止移动热点</button></form> "
+                   "<form method='post' action='/admin/dns' style='display:inline'>"
+                   "<input type='hidden' name='act' value='resetdns'>"
+                   "<button class='mini'>重置 DNS</button></form> "
+                   "<form method='post' action='/admin/dns' style='display:inline'>"
+                   "<input type='hidden' name='act' value='diag'>"
+                   "<button class='mini'>网络诊断</button></form>"
                    "<form method='post' action='/admin/dns'>"
-                   "<input type='hidden' name='act' value='savenet'>"
-                   "<input name='ssid' value='%s' placeholder='SSID'>"
-                   "<input name='pass' type='password' value='%s' placeholder='密码(≥8位)'>"
-                   "<button class='mini'>保存</button></form>"
-                   "<p class='tip'>组网需 10~40 秒。客户端 DNS 自动指向本机,连接后自动弹出门户。</p>"
-                   % ("green" if st["run"] else "red", "运行中" if st["run"] else "已停止",
-                      esc(st["ssid"]), esc(st["ip"] or "待组网"), esc(st["ssid"]),
-                      esc(db.get_setting("relay_go_pass", "") or "")))
+                   "<input type='hidden' name='act' value='savenet2'>"
+                   "<p style='margin-top:8px'>ICS 绑定(GO 无 DHCP 时开)"
+                   "<label class='chk'><input type='checkbox' name='bind_ics' value='1'%s></label>"
+                   " · 保留移动热点(双网并存)"
+                   "<label class='chk'><input type='checkbox' name='keep_hotspot' value='1'%s></label>"
+                   " · 门户 IP 覆盖"
+                   "<input name='portal_ip' value='%s' placeholder='自动' "
+                   "style='width:140px;display:inline-block;padding:6px'>"
+                   "<button class='mini'>保存设置</button></p></form>"
+                   "<p class='tip'>首次部署:先点「网络诊断」,按 net_diag.txt "
+                   "中 [2]/[3]/[5] 判断 GO 是否自带 DHCP;无 DHCP 时勾选「ICS 绑定」。"
+                   "hijack 模式可常开(教师机经 NRPT 绕行不受影响)。</p>"
+                   % (st_chip, st_text, esc(st.get("go_ip") or "未检测到"),
+                      dns_chip, dns_text, esc(st.get("dns_ans") or ""),
+                      "开" if st.get("hotspot") else "关",
+                      " checked" if st.get("bind_ics") else "",
+                      " checked" if st.get("keep_hotspot") else "",
+                      esc(db.get_setting("relay_portal_ip", ""))))
                 + ("<h4>DNS</h4>"
-                   "<p>劫持仅对 Relay 网络客户端生效,教师机不受影响。</p>"
+                   "<p>模式:probe=仅劫持下方名单;hijack=白名单之外全部劫持"
+                   "(封闭网络用);pass=全部转发。名单仅对 Relay 网络客户端生效,"
+                   "教师机不受影响。</p>"
                    "<form method='post' action='/admin/dns'>"
                    "<input type='hidden' name='act' value='mode'>"
                    "<select name='mode' style='width:100%%;padding:10px'>"
@@ -347,11 +413,13 @@ def register(app):
                    "</select><button class='mini'>切换</button></form>"
                    "<form method='post' action='/admin/dns'>"
                    "<input type='hidden' name='act' value='savehijack'>"
-                   "<textarea name='domains' rows='4' placeholder='自定义劫持域名,每行一个'></textarea>"
+                   "<textarea name='domains' rows='4' "
+                   "placeholder='自定义劫持域名,每行一个'>%s</textarea>"
                    "<button class='mini'>保存</button></form>"
                    % ("selected" if mode == "probe" else "",
                       "selected" if mode == "hijack" else "",
-                      "selected" if mode == "pass" else ""))
+                      "selected" if mode == "pass" else "",
+                      esc(db.get_setting("hijack_domains", ""))))
                 + "<h4>DNS 查询</h4>"
                   "<table><tr><th>时间</th><th>来源</th><th>域名</th><th>状态</th><th></th></tr>"
                 + (logrows or "<tr><td colspan='5' class='tip'>暂无</td></tr>")
@@ -362,17 +430,18 @@ def register(app):
                 + "</table>"
                 + "<h4>出站连通</h4>"
                   "<table><tr><th>域名</th><th>解析</th><th>状态</th></tr>"
-                + orows
-                + "</table>"
-                + "<p class='tip'><a href='/admin'>返回管理中心</a></p>" + ui.FOOTER)
+                + orows + "</table>"
+                + "<p class='tip'><a href='/admin'>返回管理中心</a></p>"
+                + ui.FOOTER)
         return ui.shell("网络", body)
 
-    def _probe_outbound():
-        import socket
-        res = []
-        for d in config.outbound_whitelist:
-            try:
-                res.append((d, socket.gethostbyname(d), "ok"))
-            except Exception as e:
-                res.append((d, "", str(e)[:40]))
-        return res
+
+def _probe_outbound():
+    import socket
+    res = []
+    for d in config.outbound_whitelist:
+        try:
+            res.append((d, socket.gethostbyname(d), "ok"))
+        except Exception as e:
+            res.append((d, "", str(e)[:40]))
+    return res

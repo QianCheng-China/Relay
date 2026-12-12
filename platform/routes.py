@@ -5,7 +5,7 @@ from html import escape as esc
 from flask import make_response, redirect, request
 from .config import PROBE_MARKS
 from . import db, loader, schedule
-from .session import current_user, _device_bind_value
+from .session import current_user, _device_bind_value, session_key
 from . import ui
 
 _probe_seen = {}
@@ -68,19 +68,25 @@ def register(app):
         if not rows or rows[0][0] != p:
             return ui.login_page("账号或密码错误")
         dev, tok = _device_bind_value()
+        # 同设备踢旧账号绑定:一设备↔一账号,避免旧 Cookie 交替命中
+        try:
+            db.dbq(db.COMMON_DB, "UPDATE accounts SET device_id='' WHERE device_id=? AND username<>?",
+                   (dev, u))
+        except Exception:
+            pass
         db.dbq(db.COMMON_DB, "UPDATE accounts SET device_id=? WHERE username=?", (dev, u))
         resp = make_response(redirect(_restore_target(u), 302))
         resp.set_cookie("relay_u", u, max_age=90 * 24 * 3600)
         if tok:
             resp.set_cookie("relay_d", tok, max_age=365 * 24 * 3600)
-        db.ip_session_set(request.remote_addr or "", u)
+        db.ip_session_set(session_key(), u)
         from .logsetup import main as plog
         plog().info("登录 %s ip=%s", u, request.remote_addr)
         return resp
 
     @app.route("/logout")
     def logout():
-        db.ip_session_clear(request.remote_addr)
+        db.ip_session_clear(session_key())
         resp = make_response(redirect("/", 302))
         resp.delete_cookie("relay_u")
         return resp
@@ -93,7 +99,7 @@ def register(app):
                 db.dbq(db.COMMON_DB, "UPDATE accounts SET device_id='' WHERE username=?", (u,))
             except Exception:
                 pass
-        db.ip_session_clear(request.remote_addr)
+        db.ip_session_clear(session_key())
         resp = make_response(redirect("/", 302))
         resp.delete_cookie("relay_u")
         resp.delete_cookie("relay_d")
