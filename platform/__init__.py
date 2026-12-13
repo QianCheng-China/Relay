@@ -43,13 +43,16 @@ from . import hold, routes, errors, admin
 from waitress import serve
 
 
+
 def create_app():
     from flask import Flask
     app = Flask(__name__)
     db.init_common_db()
     loader.load_all(app)
     from . import schedule
-    schedule.register(app)   # 闸门必须先于 hold 注册(拦截时不记录 last_url)
+    schedule.register(app)
+    from . import status            # ← 新增:公共状态页(无需登录)
+    status.register(app)            # ← 新增
     hold.register(app)
     routes.register(app)
     errors.register(app)
