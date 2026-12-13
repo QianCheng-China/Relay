@@ -1,7 +1,7 @@
 {
   "name": "Weather",
-  "version": "1.2.0",
-  "description": "天气预报",
+  "version": "1.3.1",
+  "description": "天气和天文",
   "home": "/weather",
   "admin": { "path": "/admin/weather", "title": "Weather" }
 }
