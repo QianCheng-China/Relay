@@ -82,7 +82,7 @@ def bootstrap():
     wfd.cleanup_if_disabled()
     app = create_app()
     loader.start_backgrounds()
-    atexit.register(wfd.shutdown)  # 退出时终止 GO 承载进程,防止孤儿网络
+    atexit.register(wfd.shutdown)  # 退出时还原 DNS/清理防火墙
     wfd.autostart_if_enabled()
     dns_server.start()
     watchdog.start()

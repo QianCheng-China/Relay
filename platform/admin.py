@@ -357,6 +357,7 @@ def register(app):
                         for d, ip, s in _probe_outbound())
         body = (ui.back_btn("/admin")
                 + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
+                + "".join("<p class='err'>预检告警:%s</p>" % esc(a) for a in (st.get("alerts") or []))
                 + "<h3>网络</h3>"
                 + ("<h4>DIRECT 直连网络</h4>"
                    "<p>状态:<span class='chip %s'>%s</span> · GO IP:%s · DNS:<span class='chip %s'>%s %s</span>"

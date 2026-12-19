@@ -493,7 +493,7 @@ if ($DnsTakeover) {
     $clientOk = $false
     try {
         $a = & nslookup connectivitycheck.gstatic.com 127.0.0.1 2>&1
-        if (($a -join "`n") -match "192\.168\.137\.1") { $clientOk = $true }
+        if (($a -join "`n") -match "192\.168\.") { $clientOk = $true }
     } catch { }
     if ($hostOk -and $clientOk) { Ok "dns-takeover ok (host-bypass=on hijack=on)" }
     elseif ($clientOk -and -not $hostOk) { Ok "dns-takeover ok-but-host-also-hijacked (NRPT-ineffective)" }

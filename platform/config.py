@@ -19,6 +19,7 @@ HTTP_THREADS = 128
 
 DNS_BIND = "0.0.0.0"        # ICS 已移除,可直接绑全网卡
 DNS_UPSTREAM = "223.5.5.5"
+RELY_SERVICE = ""
 
 COOKIE_USER = "relay_u"
 COOKIE_DEV = "relay_d"
