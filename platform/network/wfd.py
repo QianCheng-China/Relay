@@ -1,38 +1,38 @@
 # -*- coding: utf-8 -*-
 """Relay DIRECT 链路管理(L2-L10 冗余 + 预防 + NetTrace 挂钩)。
 
-门户地址集 P(L2,行为化,零名字依赖):
-  Get-NetIPAddress 全部私网 IPv4;排除"有默认路由"的上联接口;客户端侧
-  接口满足任一信号入 P: 192.168.137.1 在位 | 该地址有外来 53/67 监听 |
-  该接口"主地址"且有 ARP 邻居 | 管理页强制。
-  邻居信号只归属接口主地址——同接口的其他地址(如实验残留 192.168.0.1)
-  不会因共享邻居表被误判,会落在 status()["extras"] 里供管理页清理。
-
-L3  逐地址 DNS 实例(dns_server.sync_instances),所有权丢失自动重绑。
-L4  应答排序:实例自身地址第一(dns_server 内实现)。
-L5  weakhost:客户端侧接口(含热点适配器)按 ifIndex 开启,重建后自动重应用。
-L6  防火墙:仅 per-address 53U/53T/80T;先删全部 Relay*(连带清掉旧版
-    LocalSubnet 80 规则)。
-L7  主机 DNS:机制A ps1 + 机制B 变化驱动重设(被还原即重设并清缓存),
-    还原事件记录取证;机制B 无快照不接管。
-L8  按网络健康:networks 逐网判定;heal 只对"活跃且不健康"返回 False。
-L9  NetTrace:DIRECT 网络从无到有自动抓包(可关);管理页手动抓包。
+门户地址集 P(L2,行为化,零名字依赖): Get-NetIPAddress 全部私网 IPv4;
+排除"有默认路由"的上联接口;客户端侧接口满足任一信号入 P:
+  192.168.137.1 在位 | 该地址有外来 53/67 监听 | 该接口"主地址"且有 ARP 邻居 |
+  管理页强制。邻居信号只归属接口主地址;同接口其他地址落在 status()["extras"]。
+L3 逐地址 DNS 实例(dns_server.sync_instances),所有权丢失自动重绑。
+L4 应答排序:实例自身地址第一(dns_server 内实现)。
+L5 weakhost:客户端侧接口(含热点适配器)按 ifIndex 开启,重建后自动重应用。
+L6 防火墙:仅 per-address 53U/53T/80T;先删全部 Relay*(连带清掉旧版 LocalSubnet 80 规则)。
+L7 主机 DNS(本版):教师机所有网卡的 DNS 一律不动。不再有机制A 接管与机制B 重设;
+   启动/自愈时只清旧版残留(ps1 -RestoreDns、机制B 快照还原);发现网卡仍指向
+   127.0.0.1 且无快照 → 告警交管理员。劫持策略按网络设置
+   (dns_net_<ifIndex> = hijack/list/pass,管理页),只作用于持有门户地址实例的
+   客户端侧网卡,由 dns_server 按实例读取;127.0.0.1 实例固定"只劫持名单"。
+L8 按网络健康:networks 逐网判定 healthy(实例被接管且按策略工作;list/pass 网络
+   返回真实 IP 属正常);heal 只对"活跃且不健康"返回 False。
+L9 NetTrace:DIRECT 网络从无到有自动抓包(可关);管理页手动抓包。
 L10 升级开关:防火墙阻断厂商 DNS 代理进程全部出站(默认关,管理页开)。
 
 健壮性规则(慢机器/虚拟机/非管理员下同样成立):
-  * 发现缓存"过期后台刷新、立即返回旧数据":页面与看门狗永不被 PowerShell
-    阻塞;只有 force=True(heal/start/预检)才同步等待。
-  * 发现/同步/自愈每一步单独守卫:任一步超时只记日志,不让 /admin/dns
-    出 500,不让同步循环停摆。
-  * 进程信息不经 PowerShell(Get-Process 的 Path 属性在部分进程上会卡 20s
-    以上):用 ctypes QueryFullProcessImageName,按需解析,仅 L10 用。
-  * 承载服务状态用原生 sc query(毫秒级),仅默认名不存在时才退回 CIM。
+ * 发现缓存"过期后台刷新、立即返回旧数据":页面与看门狗永不被 PowerShell 阻塞;
+   只有 force=True(heal/start/预检)才同步等待。
+ * 发现/同步/自愈每一步单独守卫:任一步超时只记日志,不让 /admin/dns 出 500。
+ * 进程信息不经 PowerShell(Get-Process 的 Path 属性在部分进程上会卡 20s 以上):
+   用 ctypes QueryFullProcessImageName,按需解析,仅 L10 用。
+ * 承载服务状态用原生 sc query(毫秒级),仅默认名不存在时才退回 CIM。
 
 对外契约(admin/watchdog/__init__,勿改):
-  probe()["dns"] ∈ hijack-ok/forwarded/timeout/no-dhcp(逐网取最优)
-  heal() -> (ok, msg) 活跃网络不健康时 ok=False(触发看门狗退避)
-  status()/start()/stop()/shutdown()/cleanup_if_disabled()/diag()
-  _run_ps1(args, timeout)/portal_ips()/go_ip()(兼容保留)
+ probe()["dns"] ∈ hijack-ok/forwarded/timeout/no-dhcp(逐网取最优);probe()["ok"] 全网健康
+ heal() -> (ok, msg) 活跃网络不健康时 ok=False(触发看门狗退避)
+ status()/start()/stop()/shutdown()/cleanup_if_disabled()/diag()
+ _run_ps1(args, timeout)/portal_ips()/go_ip()(兼容保留)
+ net_dev(idx)/set_net_dev(idx, dev)/net_dev_by_ip(ip)/adapters_info()(本版新增)
 """
 import ctypes
 import json
@@ -44,27 +44,26 @@ import threading
 import time
 from collections import deque
 from ctypes import wintypes
-
 from .. import config, db
 from ..config import BASE_DIR, DIR_LOG, _NOWIN
 from ..logsetup import main as plog
 
 PS1 = os.path.join(BASE_DIR, "wfd_go.ps1")
 DIAG_FILE = os.path.join(DIR_LOG, "net_diag.txt")
-# 机制B 独立快照。绝不与 ps1 的 wfd_dns_backup.json 同名:双方 schema 不同。
-PY_DNS_SNAP = os.path.join(DIR_LOG, "wfd_dns_backup_py.json")
-PS1_BACKUP = os.path.join(DIR_LOG, "wfd_dns_backup.json")   # ps1 快照(仅判存在)
+PY_DNS_SNAP = os.path.join(DIR_LOG, "wfd_dns_backup_py.json")   # 旧版机制B 快照(仅还原用)
+PS1_BACKUP = os.path.join(DIR_LOG, "wfd_dns_backup.json")        # ps1 快照(仅判存在)
 TOOL_TIMEOUT = 90
 CHECK_HOST = "connectivitycheck.gstatic.com"
 DEFAULT_GW = "192.168.137.1"
 MAX_A = 4
 CARRIER_EXACT = "ExceedShareSoftAPDaemon"
-DISC_TTL = 10            # 发现缓存有效期(秒);过期后后台刷新
-DISC_TIMEOUT = 40       # 单次发现查询超时(秒);慢机器留足余量
-_LEGACY_FW = ("Relay DNS UDP", "Relay DNS TCP", "Relay HTTP")
-_EXCLUDE_KW = ("hyper-v", "vethernet", "vmware", "virtualbox", "bluetooth",
-               "docker", "wsl", "loopback", "tap-windows")
+DISC_TTL = 10
+DISC_TIMEOUT = 40
+NET_DEVS = ("hijack", "list", "pass")
 
+_LEGACY_FW = ("Relay DNS UDP", "Relay DNS TCP", "Relay HTTP")
+_EXCLUDE_KW = ("hyper-v", "vethernet", "vmware", "virtualbox", "bluetooth", "docker",
+               "wsl", "loopback", "tap-windows")
 _lock = threading.RLock()
 _dns_on = False
 _mech = {"ps1": False, "direct": False, "fw": 0, "weak": [], "kill": False}
@@ -76,24 +75,23 @@ _hs = {"t": 0.0, "v": False, "busy": False}
 _hs_lock = threading.Lock()
 _carrier = {"t": 0.0, "name": "", "running": False, "start": ""}
 _PREF = {"t": 0.0, "rows": []}
-_path_cache = {}                    # pid -> (t, path),仅 L10 用
-_restore_events = deque(maxlen=50)  # L7 外部还原事件(取证)
-_flap = {}                         # ip -> deque[(t, pid)]
-_release = {}                      # ip -> 释放截止时间(flap 处置)
-_nt_seen = {}                      # ip -> 上次自动抓包时间
-_last_fw = None                    # 上次防火墙地址集指纹
+_path_cache = {}
+_restore_events = deque(maxlen=50)      # 残留/还原事件(取证;nettrace 读取)
+_flap = {}
+_release = {}
+_nt_seen = {}
+_last_fw = None
 _health = {"fail": 0, "last": 0.0}
 _threads = [False]
+_dev_cache = {"t": 0.0, "map": {}}      # ip -> ifIndex(门户地址 → 所在网卡)
+_dev_cache_lock = threading.Lock()
 
 
 # ------------------------------------------------------------
 # 子进程 / 开关
 # ------------------------------------------------------------
-
 def _run(cmd, timeout=8):
-    """原生子进程。超时/失败向上抛,由调用方决定处理(不再有"裸调用")。"""
-    return subprocess.run(cmd, capture_output=True, timeout=timeout,
-                          creationflags=_NOWIN)
+    return subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=_NOWIN)
 
 
 def _ps(cmd, timeout=25):
@@ -107,14 +105,13 @@ def _ps(cmd, timeout=25):
 
 
 def _run_ps1(args, timeout=TOOL_TIMEOUT):
-    """调用 wfd_go.ps1,返回 (ok, stdout_text)。永不抛异常。"""
+    """调用 wfd_go.ps1,返回 (ok, stdout_text)。永不抛异常。本版只用于 -RestoreDns/-Diag。"""
     if not os.path.exists(PS1):
         return False, "缺少 wfd_go.ps1"
-    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
-           "Bypass", "-File", PS1] + args
+    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+           "-File", PS1] + args
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=timeout,
-                           creationflags=_NOWIN)
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=_NOWIN)
     except subprocess.TimeoutExpired:
         return False, "超时(%ds)" % timeout
     except Exception as e:
@@ -146,15 +143,103 @@ def _auto_trace():
 
 
 def _portal_forced():
-    """管理页"门户 IP 覆盖"现语义 = 强制包含的门户地址。"""
     v = db.get_setting("relay_portal_ip", "").strip()
     return [v] if v and not v.startswith("169.254") else []
 
 
 # ------------------------------------------------------------
+# L7 逐网络策略(教师机网卡 DNS 一律不动)
+# ------------------------------------------------------------
+def net_dev(idx):
+    """客户端侧网卡的"该网段设备解析"策略。未设置/非法 → hijack(保守)。"""
+    try:
+        v = db.get_setting("dns_net_%s" % idx, "")
+    except Exception:
+        v = ""
+    return v if v in NET_DEVS else "hijack"
+
+
+def _dev_targets():
+    """ifIndex → 该网卡上属于门户地址集的地址(设置校验用;走发现缓存)。"""
+    d = _discover()
+    P = set(portal_set())
+    out = {}
+    for a in d["addrs"]:
+        if a["ip"] in P:
+            out.setdefault(a["idx"], []).append(a["ip"])
+    return out
+
+
+def set_net_dev(idx, dev):
+    """管理页保存。dev ∈ hijack/list/pass;idx 必须是当前持有门户地址的网卡——
+    接口已消失/不再是客户端侧 → 拒绝(不按 ifIndex 写死,换机/重装后旧设置自然失效)。
+    保存即时生效(解析器逐查询读取,无需重启)。"""
+    try:
+        idx = int(idx)
+    except (TypeError, ValueError):
+        return False, "接口参数无效"
+    if dev not in NET_DEVS:
+        return False, "策略无效"
+    tg = _dev_targets()
+    if idx not in tg:
+        return False, "该网卡当前没有门户地址(接口已变化,请刷新页面)"
+    try:
+        db.set_setting("dns_net_%d" % idx, dev)
+    except Exception as e:
+        return False, "保存失败:%s" % str(e)[:80]
+    with _dev_cache_lock:
+        _dev_cache["t"] = 0.0
+    plog().info("网络策略已保存 ifIndex=%d(%s) → %s", idx, ",".join(tg[idx]), dev)
+    return True, "已保存(%s)" % dev
+
+
+def _dev_map_refresh():
+    d = _discover()
+    P = set(portal_set())
+    m = {a["ip"]: a["idx"] for a in d["addrs"] if a["ip"] in P}
+    with _dev_cache_lock:
+        _dev_cache["map"], _dev_cache["t"] = m, time.time()
+    return m
+
+
+def net_dev_by_ip(ip):
+    """门户地址 → 所在网卡 ifIndex → 策略;映射 10s 缓存;地址不在任何网卡 → ""。"""
+    with _dev_cache_lock:
+        fresh = time.time() - _dev_cache["t"] < 10
+        m = dict(_dev_cache["map"])
+    if not fresh:
+        m = _dev_map_refresh()
+    return net_dev(m[ip]) if ip in m else ""
+
+
+def adapters_info():
+    """管理页"网络"表:每块非回环、非 169.254 的有地址网卡一行(不按名字写死,
+    角色全部运行时识别)。"""
+    d = _discover()
+    P = set(portal_set())
+    cif = _client_ifs(d)
+    hs = _hotspot_on()
+    rows = []
+    for a in d["addrs"]:
+        if a["ip"].startswith(("127.", "169.254.")) or a["idx"] <= 0:
+            continue
+        idx = a["idx"]
+        if idx in d["uplink"]:
+            role = "uplink"
+        elif idx in cif:
+            role = "hotspot" if (a["ip"] == DEFAULT_GW and hs) else "client"
+        else:
+            role = "other"
+        rows.append({"idx": idx, "alias": a["alias"], "ip": a["ip"],
+                     "origin": a["origin"], "role": role, "portal": a["ip"] in P,
+                     "dns": d["dns"].get(idx, []),
+                     "dev": net_dev(idx) if a["ip"] in P else ""})
+    return rows
+
+
+# ------------------------------------------------------------
 # 发现(L2 数据源:一次 PS 查询 + netstat;后台刷新;永不抛异常)
 # ------------------------------------------------------------
-
 _PS_DISCOVER = (
     "$ErrorActionPreference='SilentlyContinue';"
     "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
@@ -183,8 +268,7 @@ def _as_list(x):
 
 
 def _port_owners():
-    """netstat -ano → {"53": {ip: pid}, "67": {...}, "80": {...}, "wild53": [pid]}
-    失败返回空结构(下一轮再试)。"""
+    """netstat -ano → {"53": {ip: pid}, "67": {...}, "80": {...}, "wild53": [pid]}"""
     out = {"53": {}, "67": {}, "80": {}, "wild53": []}
     try:
         txt = _run(["netstat", "-ano"], timeout=10).stdout.decode("gbk", "ignore")
@@ -215,8 +299,7 @@ def _port_owners():
 
 
 def _proc_path(pid):
-    """进程映像完整路径:ctypes QueryFullProcessImageName(不走 PowerShell,
-    不触发 Get-Process 的 Path 慢路径/卡死)。无权限/保护进程 → ""。缓存 10 分钟。"""
+    """进程映像完整路径:ctypes QueryFullProcessImageName。无权限 → ""。缓存 10 分钟。"""
     pid = str(pid or "")
     if not pid.isdigit():
         return ""
@@ -233,7 +316,7 @@ def _proc_path(pid):
             wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
             ctypes.POINTER(wintypes.DWORD)]
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        h = k32.OpenProcess(0x1000, False, int(pid))    # QUERY_LIMITED_INFORMATION
+        h = k32.OpenProcess(0x1000, False, int(pid))
         if h:
             try:
                 buf = ctypes.create_unicode_buffer(1024)
@@ -251,9 +334,8 @@ def _proc_path(pid):
 
 
 def _empty_disc():
-    return {"addrs": [], "uplink": set(), "dns": {}, "neighbors": {},
-            "weak": {}, "port": {"53": {}, "67": {}, "80": {}, "wild53": []},
-            "t": 0.0}
+    return {"addrs": [], "uplink": set(), "dns": {}, "neighbors": {}, "weak": {},
+            "port": {"53": {}, "67": {}, "80": {}, "wild53": []}, "t": 0.0}
 
 
 def _raw_discover():
@@ -310,11 +392,11 @@ def _raw_discover():
 
 
 def _refresh():
-    """单飞刷新:同一时刻只跑一个发现流程;失败沿用旧数据,时间戳照样前移。"""
+    """单飞刷新:失败沿用旧数据,时间戳照样前移。"""
     with _refresh_lock:
         with _disc_lock:
             if _disc["d"] is not None and time.time() - _disc["t"] < DISC_TTL:
-                return                       # 刚被别的线程刷过,直接复用
+                return
             _disc["busy"] = True
         d = None
         try:
@@ -341,16 +423,16 @@ def _wait_refresh(timeout=60):
 
 
 def _discover(force=False):
-    """发现缓存:新鲜直接返回;过期 → 后台刷新并立即返回旧数据(调用方永不
-    阻塞);force=True 或尚无数据 → 同步刷新(heal/start/预检使用)。"""
+    """发现缓存:新鲜直接返回;过期 → 后台刷新并立即返回旧数据;
+    force=True 或尚无数据 → 同步刷新(heal/start/预检使用)。"""
     with _disc_lock:
         d, age, busy = _disc["d"], time.time() - _disc["t"], _disc["busy"]
     if d is not None and not force and age < DISC_TTL:
         return d
     if force or d is None:
         if busy:
-            _wait_refresh()                 # 等进行中的刷新完成
-        _refresh()                         # 刚刷完(<TTL)则直接复用
+            _wait_refresh()
+        _refresh()
         with _disc_lock:
             return _disc["d"]
     if not busy:
@@ -377,8 +459,6 @@ def portal_set(force=False):
     cif = _client_ifs(d)
     stats = {s["ip"]: s for s in _inst_stats()}
     forced = _portal_forced()
-    # 每接口"主地址"(137.1 优先,否则枚举首位):邻居信号只归属于它,
-    # 防止同接口其他地址(如实验残留 192.168.0.1)借共享邻居表混入 P。
     primary = {}
     for a in d["addrs"]:
         if a["idx"] in cif and a["ip"] == DEFAULT_GW:
@@ -393,20 +473,18 @@ def portal_set(force=False):
             continue
         if idx not in cif and ip not in forced:
             continue
-        sig = (ip == DEFAULT_GW or ip in forced
-               or ip in d["port"]["53"] or ip in d["port"]["67"]
-               or (primary.get(idx) == ip
-                   and len(d["neighbors"].get(idx, [])) > 0))
+        sig = (ip == DEFAULT_GW or ip in forced or ip in d["port"]["53"]
+               or ip in d["port"]["67"]
+               or (primary.get(idx) == ip and len(d["neighbors"].get(idx, [])) > 0))
         if sig and ip not in [p for p, _ in pool]:
             pool.append((ip, idx))
     if any(a["ip"] == DEFAULT_GW for a in d["addrs"]) and \
             all(ip != DEFAULT_GW for ip, _ in pool):
-        pool.append((DEFAULT_GW, 0))       # 137.1 在位恒含
+        pool.append((DEFAULT_GW, 0))
     def sort_key(item):
         ip, idx = item
         s = stats.get(ip) or {}
-        act = len(d["neighbors"].get(idx, [])) + \
-            (1 if time.time() - s.get("t", 0) < 300 else 0)
+        act = len(d["neighbors"].get(idx, [])) + (1 if time.time() - s.get("t", 0) < 300 else 0)
         return (-act, 0 if ip == DEFAULT_GW else 1)
     pool.sort(key=sort_key)
     ips = [ip for ip, _ in pool]
@@ -417,17 +495,14 @@ def portal_set(force=False):
 
 
 def portal_ips():
-    """dns_server 多 A 应答的目标集合(走缓存,非阻塞)。"""
     try:
         return portal_set()
     except Exception:
         forced = _portal_forced()
-        return (forced + ([DEFAULT_GW] if DEFAULT_GW not in forced
-                          else []))[:MAX_A]
+        return (forced + ([DEFAULT_GW] if DEFAULT_GW not in forced else []))[:MAX_A]
 
 
 def go_ip():
-    """兼容旧接口:门户地址首选。"""
     v = portal_set()
     return v[0] if v else None
 
@@ -435,7 +510,6 @@ def go_ip():
 # ------------------------------------------------------------
 # 探测 / 逐网健康(L8)
 # ------------------------------------------------------------
-
 def _dns_probe(ip, timeout=1.2):
     """向 ip:53 发真实查询,返回应答首条 A 记录;无应答回 None。"""
     try:
@@ -475,7 +549,6 @@ def _probe_many(ips, timeout=1.2):
 
 
 def _selftest_many(ips):
-    """逐地址所有权验证(并行)。"""
     out = {}
     if not ips:
         return out
@@ -539,12 +612,14 @@ def _http_many(ips):
 
 
 def networks(force=False):
-    """L8 逐网健康:dns(状态+路径)/HTTP 自检/客户端数/实例查询活跃。"""
+    """L8 逐网健康。healthy:被我们接管且按策略工作;ICS 代理持有的热点地址
+    (热点开启时的 192.168.137.1)按设计"正常上网",视为健康、不触发自愈。"""
     d = _discover(force=force)
     P = portal_set()
     probes = _probe_many(P)
     owned = _selftest_many(P)
     https = _http_many(P)
+    hs = _hotspot_on()
     stats = {s["ip"]: s for s in _inst_stats()}
     out = []
     for ip in P:
@@ -553,30 +628,35 @@ def networks(force=False):
         clients = len(d["neighbors"].get(idx, []))
         st = stats.get(ip) or {}
         active_q = bool(st) and time.time() - st.get("t", 0) < 300
+        dev = net_dev(idx)
+        mine = bool(owned.get(ip))
+        ics = (ip == DEFAULT_GW and hs and not mine)   # ICS 持有:正常上网为设计
         ans = probes.get(ip)
-        if owned.get(ip):
+        if mine:
             dns, via = ("hijack-ok" if ans in P else "forwarded"), "instance"
         elif ans:
-            dns, via = ("hijack-ok" if ans in P else "forwarded"), "proxy"
+            dns, via = ("hijack-ok" if ans in P else "forwarded"), \
+                       ("ics" if ics else "proxy")
         elif ip in d["port"]["53"] or d["port"]["wild53"]:
-            dns, via = "timeout", "proxy"
+            dns, via = "timeout", ("ics" if ics else "proxy")
         else:
             dns, via = "no-dns", "none"
-        out.append({"ip": ip, "if": idx, "alias": alias,
-                    "clients": clients,
-                    "active": clients > 0 or active_q,
-                    "dns": dns, "via": via,
+        healthy = ics or (dns == "hijack-ok") or (mine and dev in ("list", "pass"))
+        out.append({"ip": ip, "if": idx, "alias": alias, "clients": clients,
+                    "active": clients > 0 or active_q, "dns": dns, "via": via,
                     "proxy_pid": d["port"]["53"].get(ip, ""),
-                    "http": https.get(ip, 0), "q": st.get("q", 0),
-                    "ans": ans or ""})
+                    "http": https.get(ip, 0), "q": st.get("q", 0), "ans": ans or "",
+                    "dev": dev, "healthy": healthy})
     return out
+
 
 
 _RANK = {"hijack-ok": 3, "forwarded": 2, "timeout": 1, "no-dns": 1}
 
 
 def probe(force=False):
-    """聚合探测(watchdog 契约:逐网取最优;无网时 vacuous-ok)。"""
+    """聚合探测(看门狗契约:逐网取最优;无网时 vacuous-ok)。
+    ok = 无网且链路开启,或所有网络 healthy。"""
     nets = networks(force=force)
     best = None
     for n in nets:
@@ -587,17 +667,18 @@ def probe(force=False):
     else:
         dns = best["dns"]
         if dns == "no-dns":
-            dns = "timeout"            # 契约集合内无 no-dns,归入 timeout
+            dns = "timeout"
         ans = best["ans"]
-    return {"go_ip": best["ip"] if best else None,
-            "hotspot": _hotspot_on(), "dns": dns, "dns_ans": ans,
+    ok = (not nets and _dns_on) or all(n["healthy"] for n in nets)
+    return {"go_ip": best["ip"] if best else None, "hotspot": _hotspot_on(),
+            "dns": dns, "dns_ans": ans, "ok": ok,
             "portal_ip": (portal_ips() or [DEFAULT_GW])[0],
-            "portal_ips": portal_ips(), "networks": nets,
-            "mech": dict(_mech)}
+            "portal_ips": portal_ips(), "networks": nets, "mech": dict(_mech)}
 
 
 def running():
-    return _dns_on and probe()["dns"] == "hijack-ok"
+    p = probe()
+    return _dns_on and (p.get("ok") or p["dns"] == "hijack-ok")
 
 
 _PS_HOTSPOT = ("try{$p=[Windows.Networking.Connectivity.NetworkInformation,"
@@ -616,13 +697,13 @@ def _hs_update():
                     _PS_HOTSPOT], timeout=10).stdout
         v = b"On" in out
     except Exception:
-        pass                        # 失败也前移时间戳,避免每次调用都重试
+        pass
     with _hs_lock:
         _hs["t"], _hs["v"], _hs["busy"] = time.time(), v, False
 
 
 def _hotspot_on():
-    """移动热点状态:5s 缓存;过期只触发后台刷新、立即返回旧值(页面不阻塞)。"""
+    """移动热点状态:5s 缓存;过期只触发后台刷新、立即返回旧值。"""
     with _hs_lock:
         fresh = time.time() - _hs["t"] < 5
         v, busy = _hs["v"], _hs["busy"]
@@ -637,14 +718,12 @@ def _hotspot_on():
 # ------------------------------------------------------------
 # L5 weakhost / L6 防火墙 / L10
 # ------------------------------------------------------------
-
 def _weak_sync():
     """客户端侧接口逐个开 weakhost(幂等;热点重建复位后自动重应用)。"""
     d = _discover()
     if not d["weak"]:
-        return                       # 发现失败(无接口表)时不做无谓重应用
-    cif = _client_ifs(d) | {a["idx"] for a in d["addrs"]
-                            if a["ip"] == DEFAULT_GW}
+        return
+    cif = _client_ifs(d) | {a["idx"] for a in d["addrs"] if a["ip"] == DEFAULT_GW}
     for idx in cif:
         if d["weak"].get(idx) == (True, True):
             continue
@@ -655,9 +734,8 @@ def _weak_sync():
                 "Enabled" % idx, timeout=20)
         except Exception:
             try:
-                _run(["netsh", "interface", "ipv4", "set", "interface",
-                      alias, "weakhostreceive=enabled",
-                      "weakhostsend=enabled"], timeout=15)
+                _run(["netsh", "interface", "ipv4", "set", "interface", alias,
+                      "weakhostreceive=enabled", "weakhostsend=enabled"], timeout=15)
             except Exception:
                 continue
         if idx not in _mech["weak"]:
@@ -677,7 +755,6 @@ def _weak_clear():
 
 
 def _fw_clear():
-    """清全部 Relay* 规则 + 旧版固定名规则;同时使指纹失效。"""
     global _last_fw
     try:
         _ps("Get-NetFirewallRule -DisplayName 'Relay*' -ErrorAction "
@@ -686,8 +763,8 @@ def _fw_clear():
         pass
     for name in _LEGACY_FW:
         try:
-            _run(["netsh", "advfirewall", "firewall", "delete", "rule",
-                  "name=" + name], timeout=10)
+            _run(["netsh", "advfirewall", "firewall", "delete", "rule", "name=" + name],
+                 timeout=10)
         except Exception:
             pass
     _mech["fw"] = 0
@@ -707,8 +784,8 @@ def _fw_sync(ips=None):
             try:
                 _run(["netsh", "advfirewall", "firewall", "add", "rule",
                       "name=Relay %s %s %d" % (proto, ip, port), "dir=in",
-                      "action=allow", "protocol=" + proto,
-                      "localport=%d" % port, "localip=" + ip], timeout=10)
+                      "action=allow", "protocol=" + proto, "localport=%d" % port,
+                      "localip=" + ip], timeout=10)
             except Exception:
                 pass
     if _kill_on():
@@ -719,9 +796,8 @@ def _fw_sync(ips=None):
 
 def _proxy_path():
     """厂商 DNS 代理进程映像路径(L10 阻断规则用);未识别返回 ""。
-    排除:Relay 自身 PID 与自身解释器目录下的 python*.exe(否则 L10 会封掉
-    python.exe,断掉 AI 接口与上游 DNS);\Windows\System32\ 下的系统进程
-    (svchost 等,封掉会伤及系统服务)。"""
+    排除:Relay 自身 PID 与自身解释器目录下的 python*.exe;
+    Windows\\System32\\ 下的系统进程。"""
     d = _discover()
     me = str(os.getpid())
     own_dir = os.path.normcase(os.path.dirname(sys.executable or ""))
@@ -766,9 +842,8 @@ def _kill_apply():
 
 
 # ------------------------------------------------------------
-# L7 主机 DNS(机制A ps1 + 机制B 变化驱动;无快照不接管)
+# L7 主机 DNS:一律不动;只清旧版残留(机制B 快照 / ps1 NRPT)
 # ------------------------------------------------------------
-
 def _ensure_dns_server():
     try:
         from . import dns_server
@@ -788,88 +863,9 @@ def _snapshot_ok():
         return False
 
 
-def _direct_dns_snapshot():
-    """记录各网卡原始 DNS + DHCP 模式(只记一次;原子写)。"""
-    if _snapshot_ok():
-        return
-    try:
-        raw = _ps("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-                  "Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object "
-                  "{$_.InterfaceAlias -notmatch 'Loopback'} | Select-Object "
-                  "InterfaceIndex,ServerAddresses | ConvertTo-Json -Compress")
-        data = json.loads(raw) if raw.strip() else []
-        if isinstance(data, dict):
-            data = [data]
-        dhcp = {}
-        try:
-            dh = json.loads(_ps("Get-NetIPInterface -AddressFamily IPv4 | "
-                                "Select-Object InterfaceIndex,Dhcp | "
-                                "ConvertTo-Json -Compress") or "[]")
-            if isinstance(dh, dict):
-                dh = [dh]
-            for it in dh:
-                dhcp[str(it.get("InterfaceIndex") or 0)] = \
-                    str(it.get("Dhcp", ""))
-        except Exception:
-            pass
-        entries = []
-        for it in data:
-            srv = it.get("ServerAddresses") or []
-            if isinstance(srv, str):
-                srv = [srv]
-            entries.append({"idx": int(it.get("InterfaceIndex") or 0),
-                             "servers": [str(x) for x in srv],
-                             "dhcp": "Enabled" in dhcp.get(
-                                 str(it.get("InterfaceIndex") or 0), "")})
-        tmp = PY_DNS_SNAP + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(entries, f, ensure_ascii=False)
-        os.replace(tmp, PY_DNS_SNAP)          # 原子替换防半写
-        polluted = sum(1 for e in entries if e["servers"] == ["127.0.0.1"])
-        plog().info("机制B:网卡 DNS 快照已保存(%d 项,污染标记 %d)",
-                    len(entries), polluted)
-    except Exception:
-        plog().exception("机制B:DNS 快照失败(机制A 仍可用)")
-
-
-def _dns_reapply_now(reason=""):
-    """变化驱动重应用:任何非回环网卡 DNS != 127.0.0.1 即重设并清缓存。
-    走发现缓存,被还原事件记录取证。"""
-    if not _dns_on:
-        return 0
-    if not _snapshot_ok():
-        _direct_dns_snapshot()
-    if not _snapshot_ok():
-        plog().error("机制B:快照不可用,拒绝接管(无快照不接管)")
-        return 0
-    d = _discover()
-    changed = restored = 0
-    for idx, srv in d["dns"].items():
-        if idx <= 0 or srv == ["127.0.0.1"]:
-            continue
-        if srv and reason != "init":
-            _restore_events.append((time.time(), idx, srv))
-            restored += 1
-        try:
-            _ps("$ErrorActionPreference='SilentlyContinue'; Set-DnsClient"
-                "ServerAddress -InterfaceIndex %d -ServerAddresses '127.0.0.1'"
-                % idx, timeout=15)
-            changed += 1
-        except Exception:
-            pass
-    if changed:
-        try:
-            _ps("Clear-DnsClientCache", timeout=10)
-        except Exception:
-            plog().warning("Clear-DnsClientCache 失败/超时(缓存将自然过期)")
-        _mech["direct"] = True
-        if restored:
-            plog().warning("检测到外部 DNS 还原(%d 处),已重应用", restored)
-    return changed
-
-
 def _direct_dns_restore():
-    """按快照还原:DHCP 网卡/污染项 → Reset;静态网卡 → 回写原服务器。"""
+    """旧版机制B 快照还原(本版唯一的 DNS 改动路径,且只在存在旧快照时执行):
+    DHCP 网卡/污染项 → Reset;静态网卡 → 回写原服务器。无快照 → 不动。"""
     if not _snapshot_ok():
         _mech["direct"] = False
         return
@@ -899,13 +895,32 @@ def _direct_dns_restore():
         except Exception:
             pass
     _mech["direct"] = False
-    plog().info("机制B:网卡 DNS 已按快照还原")
+    plog().info("旧版机制B:网卡 DNS 已按快照还原")
+
+
+def _host_dns_guard():
+    """教师机所有网卡 DNS 一律不动。仅两种残留处理:
+    (1) 有旧版机制B 快照 → 按快照还原一次;
+    (2) 网卡仍指向 127.0.0.1 且无快照(如静态配置/旧快照已删)→ 只记录取证并告警,
+        交管理员在系统里改回(wfd 不猜原始服务器)。
+    返回仍指向本机的 ifIndex 列表。"""
+    d = _discover()
+    bad = [idx for idx, srv in d["dns"].items()
+           if idx > 0 and "127.0.0.1" in (srv or [])]
+    if bad and _snapshot_ok():
+        plog().warning("教师机网卡 %s DNS 仍指向本机(旧版劫持残留),按快照还原", bad)
+        _direct_dns_restore()
+        d = _discover(force=True)
+        bad = [idx for idx, srv in d["dns"].items()
+               if idx > 0 and "127.0.0.1" in (srv or [])]
+    for idx in bad:
+        _restore_events.append((time.time(), idx, ["127.0.0.1"]))
+    return bad
 
 
 # ------------------------------------------------------------
 # L9 挂钩 / flap 处置 / 同步循环
 # ------------------------------------------------------------
-
 def _nettrace_trigger():
     """DIRECT 网络从无到有 → 自动抓包 30s(每地址每小时至多一次)。"""
     if not _auto_trace():
@@ -921,8 +936,7 @@ def _nettrace_trigger():
             continue
         _nt_seen[ip] = time.time()
         plog().info("DIRECT 网络 %s 出现,自动抓包 30s", ip)
-        threading.Thread(target=lambda: _trace(30, "auto"),
-                         daemon=True).start()
+        threading.Thread(target=lambda: _trace(30, "auto"), daemon=True).start()
         break
 
 
@@ -945,8 +959,7 @@ def _flap_check():
         if not hist or hist[-1][1] != pid:
             hist.append((now, pid))
         changes = sum(1 for i in range(1, len(hist))
-                     if hist[i][1] != hist[i - 1][1]
-                     and now - hist[i - 1][0] < 600)
+                      if hist[i][1] != hist[i - 1][1] and now - hist[i - 1][0] < 600)
         if changes >= 3 and now >= _release.get(ip, 0):
             _release[ip] = now + 60
             plog().warning("厂商 DNS 代理在 %s 上频繁重启(%d 次/10min),"
@@ -965,28 +978,28 @@ def _desired_instances():
 
 
 def _sync_all(force=False, init=False):
-    """L3/L5/L6/L7/L10 统一同步。整体守卫:任一步异常只记日志,下一轮重试。"""
+    """L3/L5/L6/L7/L10 统一同步。整体守卫:任一步异常只记日志,下一轮重试。
+    L7 在此仅为残留守卫,不改教师机网卡 DNS。"""
     if not _dns_on:
         return
     try:
         if force:
-            _discover(force=True)           # heal/start 需要当前状态
+            _discover(force=True)
         _ensure_dns_server()
         desired = _desired_instances()
         from . import dns_server
         for s in dns_server.sync_instances(desired):
             if s["err"]:
                 plog().warning("DNS 实例 %s 错误:%s", s["ip"], s["err"])
-        live = {s["ip"] for s in dns_server.instance_stats()
-                if s["udp"] or s["tcp"]}
-        for ip in desired:                  # 所有权丢失即重绑
+        live = {s["ip"] for s in dns_server.instance_stats() if s["udp"] or s["tcp"]}
+        for ip in desired:
             if ip in live and not dns_server.selftest(ip):
                 plog().warning("DNS 实例 %s 所有权丢失,重绑", ip)
                 dns_server.stop_instance(ip)
                 dns_server.sync_instances(desired)
         _weak_sync()
         _fw_sync(desired)
-        _dns_reapply_now("init" if init else "")
+        _host_dns_guard()
         _flap_check()
         _nettrace_trigger()
     except Exception:
@@ -999,8 +1012,7 @@ def _sync_loop():
         time.sleep(10)
         try:
             _sync_all()
-            bad = [n for n in networks() if n["active"]
-                   and n["dns"] != "hijack-ok"]
+            bad = [n for n in networks() if n["active"] and not n["healthy"]]
             _health["fail"] = _health["fail"] + 1 if bad else 0
             if _health["fail"] >= 3 and time.time() - _health["last"] >= 60:
                 _health["last"] = time.time()
@@ -1019,9 +1031,8 @@ def _ensure_threads():
 # ------------------------------------------------------------
 # 预检 / 承载服务
 # ------------------------------------------------------------
-
 def _sc_state(name):
-    """原生 sc query(毫秒级,不经 PowerShell/CIM)→ STATE 码;不存在/失败 → None。"""
+    """原生 sc query → STATE 码;不存在/失败 → None。"""
     try:
         r = _run(["sc", "query", name], timeout=8)
         if r.returncode != 0:
@@ -1041,8 +1052,7 @@ def _carrier_status(force=False):
     name = svc or CARRIER_EXACT
     state = _sc_state(name)
     if state is not None or svc:
-        _carrier.update(t=time.time(), name=name,
-                        running=(state == 4), start="")
+        _carrier.update(t=time.time(), name=name, running=(state == 4), start="")
         return _carrier
     try:
         raw = _ps("Get-CimInstance Win32_Service | Where-Object "
@@ -1072,26 +1082,27 @@ def preflight(force=False):
                     timeout=10).strip().lower() == "true"
     except Exception:
         admin = False
-    rows.append(("管理员权限", admin, "OK" if admin else
-                 "缺失:机制B/防火墙/weakhost 都会失败(自启请用 /RL HIGHEST)"))
+    rows.append(("管理员权限", admin,
+                 "OK" if admin else "缺失:防火墙/weakhost/raw 抓包都会失败(自启请用 /RL HIGHEST)"))
     ok_ps = False
     if os.path.exists(PS1):
         try:
             b = open(PS1, "rb").read()
-            ok_ps = all(x < 128 for x in b) and b"-DnsTakeover" in b
+            ok_ps = all(x < 128 for x in b) and b"-RestoreDns" in b
         except Exception:
             pass
-    rows.append(("wfd_go.ps1", ok_ps, "OK" if ok_ps else
-                 ("缺失(机制A不可用)" if not os.path.exists(PS1)
-                  else "非纯ASCII/缺入口(PS5.1 GBK 坑)")))
+    rows.append(("wfd_go.ps1", ok_ps,
+                 "OK(仅用于清旧版 NRPT 残留)" if ok_ps
+                 else ("缺失(不影响本版,仅旧版残留需手动清理)" if not os.path.exists(PS1)
+                       else "非纯ASCII/缺 -RestoreDns 入口")))
     d = _discover(force=force)
     me = str(os.getpid())
     for label in ("53", "67", "80"):
         foreign = [p for p in d["port"].get(label, {}).values() if p != me]
         if label == "53":
             foreign += [p for p in d["port"]["wild53"] if p != me]
-        rows.append(("%s端口" % label, not foreign, "OK" if not foreign else
-                     "外来监听 PID=%s" % ",".join(sorted(set(foreign)))))
+        rows.append(("%s端口" % label, not foreign,
+                     "OK" if not foreign else "外来监听 PID=%s" % ",".join(sorted(set(foreign)))))
     try:
         p = os.path.join(DIR_LOG, ".preflight")
         with open(p, "w") as f:
@@ -1100,60 +1111,51 @@ def preflight(force=False):
         rows.append(("快照目录可写", True, "OK"))
     except Exception as e:
         rows.append(("快照目录可写", False, str(e)[:60]))
+    bad = [idx for idx, srv in d["dns"].items() if idx > 0 and "127.0.0.1" in (srv or [])]
+    rows.append(("教师机网卡 DNS", not bad,
+                 "OK(全部不动)" if not bad else
+                 "ifIndex=%s 仍指向 127.0.0.1(旧版残留),启动后自动按快照还原或需手动改回" % bad))
     cs = _carrier_status(force=force)
     rows.append(("DIRECT 承载服务", cs["running"],
-                 "%s 运行中" % cs["name"] if cs["running"] else
-                 ("未运行:%s" % cs["name"] if cs["name"] else
-                  "未识别(config.RELY_SERVICE 可指定)")))
+                 "%s 运行中" % cs["name"] if cs["running"]
+                 else ("未运行:%s" % cs["name"] if cs["name"]
+                       else "未识别(config.RELY_SERVICE 可指定)")))
     ips = portal_set()
     rows.append(("DIRECT 硬件", bool(ips),
-                 "门户地址=%s" % ",".join(ips) if ips
-                 else "未发现客户端侧网络(仅热点路径可用)"))
+                 "门户地址=%s" % ",".join(ips) if ips else "未发现客户端侧网络(仅热点路径可用)"))
     _PREF["rows"], _PREF["t"] = rows, time.time()
     return rows
 
 
 def preflight_log():
     for n, ok, info in preflight():
-        (plog().info if ok else plog().warning)("预检 %s:%s %s",
-                                               n, "OK" if ok else "FAIL", info)
+        (plog().info if ok else plog().warning)("预检 %s:%s %s", n, "OK" if ok else "FAIL", info)
 
 
 # ------------------------------------------------------------
 # 启停 / 自愈
 # ------------------------------------------------------------
-
 def _apply_all(reason):
-    """全量应用:DNS 预启动 → ps1 还原 → 机制B 快照 → ps1 接管 → 同步全量。
-    任一失败只记录不中断。"""
+    """全量应用:DNS 预启动 → 清旧版残留(ps1 -RestoreDns、机制B 快照)→ 同步全量。
+    不调用 -DnsTakeover,不改教师机任何网卡 DNS。任一失败只记录不中断。"""
     _ensure_dns_server()
     _mech["ps1"] = False
     if os.path.exists(PS1):
-        _run_ps1(["-RestoreDns"], timeout=30)
-    _direct_dns_snapshot()
-    if os.path.exists(PS1):
-        okA, out = _run_ps1(["-DnsTakeover"], timeout=TOOL_TIMEOUT)
-        _mech["ps1"] = okA
-        if not okA:
-            plog().warning("机制A(ps1 接管)失败:%s", out.strip()[-150:])
-        elif "host-also-hijacked" in out:
-            plog().warning("NRPT 未生效,教师机也被劫持")
-    else:
-        plog().warning("机制A 缺少 wfd_go.ps1(机制B 独立继续)")
+        _run_ps1(["-RestoreDns"], timeout=30)       # 只清旧版 NRPT/备份残留
+    _direct_dns_restore()                            # 无旧快照 → 不动
     _sync_all(force=True, init=True)
     return True, ""
 
 
 def _result(p, verb):
-    if p["dns"] == "hijack-ok":
-        plog().info("DIRECT 链路就绪 GO_IP=%s DNS=hijack-ok mech=%s",
-                    p["go_ip"], _mech)
+    if p.get("ok") or p["dns"] == "hijack-ok":
+        devs = ",".join("%s=%s" % (n["ip"], n["dev"]) for n in p["networks"])
+        plog().info("DIRECT 链路就绪 GO_IP=%s mech=%s 策略[%s]", p["go_ip"], _mech, devs)
         return True, "已运行"
     if p["dns"] == "forwarded":
         plog().warning("DIRECT 链路部分就绪:DNS 转发")
         return True, "部分就绪(DNS 转发)"
-    plog().warning("DIRECT 链路%s后未就绪:DNS=%s(同步循环/看门狗自动重试)",
-                   verb, p["dns"])
+    plog().warning("DIRECT 链路%s后未就绪:DNS=%s(同步循环/看门狗自动重试)", verb, p["dns"])
     return True, "启动中(客户端网络尚未就绪)"
 
 
@@ -1162,7 +1164,7 @@ def start():
     with _lock:
         if _dns_on:
             p = probe(force=True)
-            if p["dns"] == "hijack-ok":
+            if p.get("ok") or p["dns"] == "hijack-ok":
                 return True, "已运行"
             _sync_all(force=True)
             return _result(probe(force=True), "漂移重应用")
@@ -1176,7 +1178,7 @@ def start():
 
 
 def stop():
-    """停止链路:双机制还原 + 实例回收(保留 127.0.0.1)+ 防火墙/weakhost 清理。"""
+    """停止链路:残留还原(无则不动)+ 实例回收(保留 127.0.0.1)+ 防火墙/weakhost 清理。"""
     global _dns_on
     with _lock:
         try:
@@ -1188,7 +1190,7 @@ def stop():
         try:
             from . import dns_server
             if dns_server.instance_stats():
-                dns_server.sync_instances([])   # 仅保留 127.0.0.1
+                dns_server.sync_instances([])
         except Exception:
             pass
         _fw_clear()
@@ -1196,29 +1198,23 @@ def stop():
         _mech.update(ps1=False, direct=False, kill=False, fw=0)
         _dns_on = False
         db.set_setting("relay_wfd_on", "0")
-        plog().info("DIRECT 链路已停止(DNS 已还原,实例/防火墙/weakhost 已清理)")
+        plog().info("DIRECT 链路已停止(教师机网卡 DNS 未被改动;实例/防火墙/weakhost 已清理)")
         return True, "已停止"
 
 
 def heal():
-    """看门狗契约:活跃且不健康 → False;否则 True。"""
+    """看门狗契约:活跃且不健康 → False;否则 True。list/pass 网络回真实 IP 属健康。"""
     global _dns_on
     with _lock:
         if not _dns_on:
             return start()
-        try:
-            if db.get_setting("dns_mode", "hijack") == "pass":
-                return True, "pass 模式不劫持,无需自愈(hijack-ok)"
-        except Exception:
-            pass
         _sync_all(force=True)
-        bad = [n for n in networks() if n["active"]
-               and n["dns"] != "hijack-ok"]
+        bad = [n for n in networks() if n["active"] and not n["healthy"]]
         if not bad:
-            return True, "自愈完成(hijack-ok)"
+            return True, "自愈完成(各网络按策略工作)"
         plog().warning("自愈后仍有 %d 个活跃网络不健康:%s", len(bad),
-                       ",".join("%s=%s" % (n["ip"], n["dns"]) for n in bad))
-        return False, "自愈后 DNS=%s(看门狗将按退避重试)" % bad[0]["dns"]
+                       ",".join("%s=%s/%s" % (n["ip"], n["dev"], n["dns"]) for n in bad))
+        return False, "自愈后 %s DNS=%s(看门狗将按退避重试)" % (bad[0]["ip"], bad[0]["dns"])
 
 
 def shutdown():
@@ -1240,21 +1236,22 @@ def shutdown():
             _fw_clear()
             _weak_clear()
             _dns_on = False
-            plog().info("退出:DNS 已还原,网络改动已清理")
+            plog().info("退出:网络改动已清理(教师机网卡 DNS 未被改动)")
 
 
 def cleanup_if_disabled():
-    """启动清理(wfd 已关):两套还原 + 防火墙/weakhost 清理。"""
+    """启动清理(wfd 已关):清旧版残留 + 防火墙/weakhost 清理。"""
     if db.get_setting("relay_wfd_on", "0") == "1":
         return
     residue = os.path.exists(PS1_BACKUP) or _snapshot_ok()
     if residue:
-        plog().info("检测到残留 DNS 劫持(wfd 已关闭),自动还原")
-    if os.path.exists(PS1):
-        ok, _ = _run_ps1(["-RestoreDns"], timeout=30)
-        if residue and not ok:
+        plog().info("检测到旧版 DNS 劫持残留(wfd 已关闭),自动还原")
+        ok = False
+        if os.path.exists(PS1):
+            ok, _ = _run_ps1(["-RestoreDns"], timeout=30)
+        if residue and not ok and os.path.exists(PS1):
             _run_ps1(["-ResetDns"], timeout=30)
-    _direct_dns_restore()
+        _direct_dns_restore()
     try:
         from . import dns_server
         if dns_server.instance_stats():
@@ -1272,8 +1269,7 @@ def clean_address(ip, idx):
         return False, "参数无效"
     try:
         _ps("$ErrorActionPreference='Stop'; Remove-NetIPAddress -IPAddress "
-            "'%s' -InterfaceIndex %d -Confirm:$false" % (ip, int(idx)),
-            timeout=20)
+            "'%s' -InterfaceIndex %d -Confirm:$false" % (ip, int(idx)), timeout=20)
         plog().info("已清理残留地址 %s(ifIndex=%s)", ip, idx)
         return True, "已清理 %s" % ip
     except Exception as e:
@@ -1298,10 +1294,10 @@ def _trace_list():
 
 
 def status():
-    """管理页状态(键名与 admin.py 一致)。整体不抛异常。"""
+    """管理页状态(键名与 admin.py 一致;本版新增 adapters)。整体不抛异常。"""
     p = probe()
     nets = p["networks"]
-    if _dns_on and p["dns"] == "hijack-ok":
+    if _dns_on and (p.get("ok") or p["dns"] == "hijack-ok"):
         st = "running"
     elif _dns_on and nets:
         st = "partial"
@@ -1310,28 +1306,29 @@ def status():
     d = _discover()
     cif = _client_ifs(d)
     P = set(portal_set())
-    extras = [{"ip": a["ip"], "if": a["idx"], "alias": a["alias"]}
-              for a in d["addrs"]
+    extras = [{"ip": a["ip"], "if": a["idx"], "alias": a["alias"]} for a in d["addrs"]
               if a["idx"] in cif and a["ip"] not in P
               and not a["ip"].startswith(("127.", "169.254."))]
+    adapters = adapters_info()
     alerts = ["%s:%s" % (n, info) for n, ok, info in preflight()
-              if not ok and n in ("管理员权限", "wfd_go.ps1", "80端口",
-                                  "快照目录可写")]
+              if not ok and n in ("管理员权限", "80端口", "快照目录可写", "教师机网卡 DNS")]
+    for a in adapters:
+        if "127.0.0.1" in a["dns"]:
+            alerts.append("教师机网卡 %s(ifIndex=%d) DNS 指向本机:请在系统里改回自动获取"
+                          % (a["alias"], a["idx"]))
     for n in nets:
-        if n["active"] and n["dns"] != "hijack-ok":
-            alerts.append("网络 %s DNS=%s(路径 %s)"
-                          % (n["ip"], n["dns"], n["via"]))
-        if n["via"] == "proxy" and n["dns"] != "hijack-ok":
-            alerts.append("%s 由厂商代理应答,可尝试 L10" % n["ip"])
-    return {"run": st == "running", "state": st,
-            "go_ip": p["go_ip"], "hotspot": p["hotspot"],
-            "dns": p["dns"], "dns_ans": p["dns_ans"],
+        if n["active"] and not n["healthy"]:
+            alerts.append("网络 %s[%s] DNS=%s(路径 %s)" % (n["ip"], n["dev"], n["dns"], n["via"]))
+            if n["via"] == "proxy" and n["dns"] != "hijack-ok":
+                alerts.append("%s 由厂商代理应答,可尝试 L10" % n["ip"])
+    return {"run": st == "running", "state": st, "go_ip": p["go_ip"],
+            "hotspot": p["hotspot"], "dns": p["dns"], "dns_ans": p["dns_ans"],
+            "ok": p.get("ok", False),
             "portal_ip": p["portal_ip"], "portal_ips": p["portal_ips"],
-            "networks": nets, "mech": p["mech"], "alerts": alerts,
-            "extras": extras, "kill": _kill_on(),
-            "auto_trace": _auto_trace(),
-            "carrier": {"name": _carrier["name"],
-                        "running": _carrier["running"]},
+            "networks": nets, "adapters": adapters, "mech": p["mech"],
+            "alerts": alerts, "extras": extras,
+            "kill": _kill_on(), "auto_trace": _auto_trace(),
+            "carrier": {"name": _carrier["name"], "running": _carrier["running"]},
             "nettrace": _trace_list()}
 
 

@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
-"""DIRECT 链路看门狗:DNS 劫持漂移时自动自愈。
+"""DIRECT 链路看门狗:DNS 链路漂移时自动自愈。
 
-不再重启承载进程(Relay 不再自行创建 GO)。改为:
-  - relay_wfd_on=1 时,周期探测 DNS 链路;
-  - hijack-ok → 正常,重置退避;
-  - forwarded/timeout/no-dhcp → 调用 wfd.heal() 自愈;
-  - 连续失败时间隔翻倍(5→10→20→40→60 分钟封顶),成功后恢复 5 分钟。
+- relay_wfd_on=1 时,周期探测;probe()["ok"] 或 dns==hijack-ok → 正常,重置退避;
+- 否则调用 wfd.heal() 自愈;按网卡设为 list/pass 的网络返回真实 IP 属健康,
+  不再触发反复自愈;
+- 连续失败时间隔翻倍(5→10→20→40→60 分钟封顶),成功后恢复 5 分钟。
 """
 import threading
 import time
@@ -26,12 +25,12 @@ def _loop():
                 gap = _MIN_GAP
                 continue
             p = wfd.probe()
-            if p["dns"] == "hijack-ok":
+            if p.get("ok") or p["dns"] == "hijack-ok":
                 gap = _MIN_GAP
                 continue
-            # DNS 链路异常,尝试自愈
             ok, msg = wfd.heal()
-            if ok and "hijack-ok" in msg:
+            p = wfd.probe()
+            if (ok and (p.get("ok") or p["dns"] == "hijack-ok")):
                 gap = _MIN_GAP
             else:
                 gap = min(_MAX_GAP, gap * 2)
