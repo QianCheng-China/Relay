@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
+"""管理页。/admin/dns 为网络主页:逐网络状态 + NetTrace 取证 + L10 开关。"""
+import os
 import re
 import subprocess
+import threading
 import time
 from datetime import datetime
 from html import escape as esc
 
-from flask import make_response, redirect, request
+from flask import make_response, redirect, request, send_file
 
 from . import config, db, loader, autostart
 from .config import _NOWIN
@@ -17,7 +20,7 @@ from .network import wfd, dns_server
 
 def _accounts_rows():
     rows = db.dbq(db.COMMON_DB, "SELECT username, device_id FROM accounts "
-                                "ORDER BY username LIMIT 200")
+                 "ORDER BY username LIMIT 200")
     out = ""
     for un, dev in rows:
         out += ("<tr><td>%s</td><td class='tip'>%s</td>"
@@ -42,6 +45,7 @@ def _accounts_rows():
 def _general():
     ai_set = "已配置" if db.get_setting("ai_api_key", "") else "未配置"
     asu = autostart.enabled()
+    amode = autostart.mode()
     model = db.get_setting("ai_model", "glm-4-flash")
     conn = []
     for k, dflt in (("threads", config.HTTP_THREADS), ("connection_limit", 1024),
@@ -56,48 +60,49 @@ def _general():
             "<input name='ai_api_key' type='password' placeholder='GLM API Key'>"
             "<input name='ai_model' value='%s' placeholder='模型名'>"
             "<button class='mini'>保存</button></form>"
-            "<p class='tip'>Key:%s · 模型:%s</p>"
-            % (esc(model), ai_set, esc(model))
-            + "<h4>开机自启</h4>"
-              "<p><span class='chip %s'>%s</span> "
-              "<form method='post' action='/admin/autostart' style='display:inline'>"
-              "<input type='hidden' name='v' value='0'>"
-              "<button class='mini'>关闭</button></form> "
-              "<form method='post' action='/admin/autostart' style='display:inline'>"
-              "<input type='hidden' name='v' value='1'>"
-              "<button class='mini'>开启</button></form></p>"
-            % ("green" if asu else "red", "开启" if asu else "关闭")
-            + "<h4>连接性能（waitress 启动参数，重启后生效）</h4>"
-              "<form method='post' action='/admin/conn'>"
-              "<p>线程数 <input name='threads' type='number' min='1' max='256' value='%d' "
-              "style='width:70px;display:inline-block;padding:6px'> "
-              "连接上限 <input name='connection_limit' type='number' min='16' value='%d' "
-              "style='width:90px;display:inline-block;padding:6px'> "
-              "超时(秒) <input name='channel_timeout' type='number' min='30' value='%d' "
-              "style='width:70px;display:inline-block;padding:6px'> "
-              "backlog <input name='backlog' type='number' min='64' value='%d' "
-              "style='width:90px;display:inline-block;padding:6px'> "
-              "<button class='mini'>保存</button></p></form>"
-              "<p class='tip'>默认 %d / 1024 / 120 / 2048。多台平板同时登录出现卡顿或"
-              "连接被断开时可上调线程数与连接上限。</p>"
-            % (cl, ccl, cct, cbk, config.HTTP_THREADS)
-            + "<h4>账号</h4>"
-              "<form method='post' action='/admin/users'>"
-              "<input type='hidden' name='act' value='add'>"
-              "<input name='u' placeholder='账号'><input name='p' placeholder='密码'>"
-              "<button class='mini'>添加</button></form>"
-              "<form method='post' action='/admin/users'>"
-              "<input type='hidden' name='act' value='bulk'>"
-              "<textarea name='bulk' rows='4' placeholder='批量导入:每行「账号 密码」'></textarea>"
-              "<button class='mini'>批量导入</button></form>"
-              "<table><tr><th>账号</th><th>设备</th><th>操作</th></tr>"
-            + _accounts_rows() + "</table>"
-            + "<h4>维护</h4><p>"
-              "<a class='btn2' href='/admin/dns'>网络</a> "
-              "<form method='post' action='/admin/users' style='display:inline'>"
-              "<input type='hidden' name='act' value='clearhold'>"
-              "<button class='mini' style='background:#dc2626'>清空 Hold 数据</button></form> "
-              "<a class='btn2' href='/logout'>退出管理</a></p>")
+            "<p class='tip'>Key:%s · 模型:%s</p>" % (esc(model), ai_set, esc(model)) +
+            "<h4>开机自启</h4>"
+            "<p><span class='chip %s'>%s</span> <span class='tip'>%s</span> "
+            "<form method='post' action='/admin/autostart' style='display:inline'>"
+            "<input type='hidden' name='v' value='0'>"
+            "<button class='mini'>关闭</button></form> "
+            "<form method='post' action='/admin/autostart' style='display:inline'>"
+            "<input type='hidden' name='v' value='1'>"
+            "<button class='mini'>开启</button></form></p>"
+            "<p class='tip'>Relay 以管理员运行时,「开启」会创建最高权限计划任务"
+            "(DNS 接管/防火墙完整可用);非管理员运行时只能写 HKCU Run。</p>"
+            % ("green" if asu else "red", "开启" if asu else "关闭", esc(amode)) +
+            "<h4>连接性能（waitress 启动参数，重启后生效）</h4>"
+            "<form method='post' action='/admin/conn'>"
+            "<p>线程数 <input name='threads' type='number' min='1' max='256' value='%d' "
+            "style='width:70px;display:inline-block;padding:6px'> "
+            "连接上限 <input name='connection_limit' type='number' min='16' value='%d' "
+            "style='width:90px;display:inline-block;padding:6px'> "
+            "超时(秒) <input name='channel_timeout' type='number' min='30' value='%d' "
+            "style='width:70px;display:inline-block;padding:6px'> "
+            "backlog <input name='backlog' type='number' min='64' value='%d' "
+            "style='width:90px;display:inline-block;padding:6px'> "
+            "<button class='mini'>保存</button></p></form>"
+            "<p class='tip'>默认 %d / 1024 / 120 / 2048。多台平板同时登录出现卡顿或"
+            "连接被断开时可上调线程数与连接上限。</p>"
+            % (cl, ccl, cct, cbk, config.HTTP_THREADS) +
+            "<h4>账号</h4>"
+            "<form method='post' action='/admin/users'>"
+            "<input type='hidden' name='act' value='add'>"
+            "<input name='u' placeholder='账号'><input name='p' placeholder='密码'>"
+            "<button class='mini'>添加</button></form>"
+            "<form method='post' action='/admin/users'>"
+            "<input type='hidden' name='act' value='bulk'>"
+            "<textarea name='bulk' rows='4' placeholder='批量导入:每行「账号 密码」'></textarea>"
+            "<button class='mini'>批量导入</button></form>"
+            "<table><tr><th>账号</th><th>设备</th><th>操作</th></tr>"
+            + _accounts_rows() + "</table>" +
+            "<h4>维护</h4><p>"
+            "<a class='btn2' href='/admin/dns'>网络</a> "
+            "<form method='post' action='/admin/users' style='display:inline'>"
+            "<input type='hidden' name='act' value='clearhold'>"
+            "<button class='mini' style='background:#dc2626'>清空 Hold 数据</button></form> "
+            "<a class='btn2' href='/logout'>退出管理</a></p>")
 
 
 def _apps_tab():
@@ -116,8 +121,7 @@ def _apps_tab():
         rows += ("<tr><td>%s</td><td>%s<br><span class='tip'>%s</span></td>"
                  "<td class='tip'>%s</td><td class='tip'>%s</td></tr>"
                  % (chip, esc(m["name"]), esc(m["key"]),
-                    esc(m["version"] or "-"),
-                    esc(m["err"] or m["data_dir"])))
+                    esc(m["version"] or "-"), esc(m["err"] or m["data_dir"])))
         if m["status"] != "ok":
             rows += "<tr><td></td><td colspan='3'>%s</td></tr>" % detail
     return ("<p class='tip'>apps.json:%s</p>"
@@ -149,8 +153,41 @@ def _clients(gip):
     return rows
 
 
-def register(app):
+def _net_cards(st):
+    rows = ""
+    for n in (st.get("networks") or []):
+        chip = {"hijack-ok": "green", "forwarded": "orange"}.get(n["dns"], "red")
+        act = "活跃" if n["active"] else "静默"
+        rows += ("<tr><td>%s<br><span class='tip'>%s</span></td>"
+                 "<td><span class='chip %s'>%s</span>"
+                 "<span class='tip'>(%s)</span></td>"
+                 "<td>客户端 %d · 查询 %d · %s</td>"
+                 "<td class='%s'>%s</td></tr>"
+                 % (esc(n["ip"]), esc(n["alias"]), chip,
+                    {"hijack-ok": "劫持", "forwarded": "转发",
+                     "timeout": "超时", "no-dns": "无DNS"}.get(n["dns"], "?"),
+                    "实例" if n["via"] == "instance" else
+                    "厂商代理" if n["via"] == "proxy" else n["via"],
+                    n["clients"], n["q"], act,
+                    "tip" if n["http"] not in (200, 302) else "chip",
+                    "HTTP %s" % n["http"]))
+    return rows or ("<tr><td colspan='4' class='tip'>"
+                    "无(热点/DIRECT 均未就绪)</td></tr>")
 
+
+def _trace_rows(st):
+    nt = st.get("nettrace") or {}
+    lst = "".join("<p><a href='/admin/nettrace_dl?f=%s'>%s</a></p>"
+                  % (esc(f), esc(f)) for f in nt.get("list", []))
+    last = nt.get("last") or {}
+    state = ("运行中(%s)" % last["reason"]) if last.get("running") else \
+            ("完成:" + (last.get("zip") or "(无)")) if last.get("t") else "未运行"
+    if last.get("err"):
+        state += " <span class='err'>%s</span>" % esc(last["err"])
+    return state, lst
+
+
+def register(app):
     @app.route("/admin", methods=["GET", "POST"])
     def admin():
         if request.method == "POST":
@@ -162,14 +199,14 @@ def register(app):
         if not admin_ok():
             return ui.admin_login_page()
         tab = request.args.get("tab", "general")
-        tabs = [("general", "通用"), ("schedule", "时间管理"), ("apps", "App 加载")] + \
+        tabs = [("general", "通用"), ("schedule", "时间管理"),
+                ("apps", "App 加载")] + \
             [(m["key"], m["admin_title"]) for m in loader.ok_apps()]
         if tab not in [t[0] for t in tabs]:
             tab = "general"
         bar = "<div class='tabs'>" + "".join(
             "<a class='%s' href='/admin?tab=%s'>%s</a>"
-            % ("on" if t[0] == tab else "", t[0], esc(t[1]))
-            for t in tabs) + "</div>"
+            % ("on" if t[0] == tab else "", t[0], esc(t[1])) for t in tabs) + "</div>"
         if tab == "general":
             content = _general()
         elif tab == "schedule":
@@ -196,18 +233,19 @@ def register(app):
                 p = request.form.get("p", "").strip()
                 if u and p:
                     db.dbq(db.COMMON_DB, "INSERT OR REPLACE INTO accounts"
-                                         "(username,password,created_at) VALUES(?,?,?)",
+                           "(username,password,created_at) VALUES(?,?,?)",
                            (u, p, datetime.now().strftime("%Y-%m-%d %H:%M")))
             elif act == "changepass":
                 u = request.form.get("u", "").strip()
                 p = request.form.get("p", "").strip()
                 if u and p:
-                    db.dbq(db.COMMON_DB, "UPDATE accounts SET password=? WHERE username=?",
+                    db.dbq(db.COMMON_DB,
+                           "UPDATE accounts SET password=? WHERE username=?",
                            (p, u))
             elif act == "resetbind":
                 u = request.form.get("u", "").strip()
-                db.dbq(db.COMMON_DB, "UPDATE accounts SET device_id='' WHERE username=?",
-                       (u,))
+                db.dbq(db.COMMON_DB,
+                       "UPDATE accounts SET device_id='' WHERE username=?", (u,))
             elif act == "del":
                 db.dbq(db.COMMON_DB, "DELETE FROM accounts WHERE username=?",
                        (request.form.get("u", ""),))
@@ -217,14 +255,14 @@ def register(app):
                     parts = re.split(r"[,\s]+", line.strip())
                     if len(parts) >= 2 and parts[0] and parts[1]:
                         db.dbq(db.COMMON_DB, "INSERT OR REPLACE INTO accounts"
-                                             "(username,password,created_at) VALUES(?,?,?)",
+                               "(username,password,created_at) VALUES(?,?,?)",
                                (parts[0], parts[1],
                                 datetime.now().strftime("%Y-%m-%d %H:%M")))
                         n += 1
                 plog().info("批量导入 %d 账号", n)
             elif act == "clearhold":
-                db.dbq(db.COMMON_DB, "UPDATE accounts SET last_url='', last_loc='', "
-                                     "last_loc_ts=0, hold_key=''")
+                db.dbq(db.COMMON_DB, "UPDATE accounts SET last_url='', last_loc='',"
+                       " last_loc_ts=0, hold_key=''")
                 db.dbq(db.COMMON_DB, "DELETE FROM locs")
                 db.ip_session_clear()
         except Exception:
@@ -270,6 +308,21 @@ def register(app):
         plog().info("连接性能已保存 %d 项(重启后生效)", n)
         return redirect("/admin", 302)
 
+    @app.route("/admin/nettrace_dl")
+    def admin_nettrace_dl():
+        if not admin_ok():
+            return ui.admin_login_page()
+        f = request.args.get("f", "")
+        if not re.match(r"^nettrace_\d{8}_\d{6}\.zip$", f):
+            return "bad name", 400
+        p = os.path.join(config.DIR_LOG, f)
+        if not os.path.exists(p):
+            return "not found", 404
+        try:
+            return send_file(p, as_attachment=True, download_name=f)   # Flask >= 2.0
+        except TypeError:
+            return send_file(p, as_attachment=True, attachment_filename=f)  # Flask < 2.0
+
     @app.route("/admin/dns", methods=["GET", "POST"])
     def admin_dns():
         if not admin_ok():
@@ -290,44 +343,53 @@ def register(app):
                 ok, out = wfd._run_ps1(["-ResetDns"], timeout=30)
                 msg = "DNS 已重置(DHCP)" if ok else "重置失败(详见日志)"
             elif act == "diag":
-                diag_text = wfd.diag()
-                msg = "诊断已生成(见下方 / platform_data/log/net_diag.txt)"
-            elif act == "savenet":
-                s = request.form.get("ssid", "").strip() or config.WFD_SSID_DEFAULT
-                if not s.lower().startswith("direct-"):
-                    s = "DIRECT-" + s
-                p = request.form.get("pass", "").strip() or config.WFD_PASS_DEFAULT
-                if len(p) < 8:
-                    msg = "密码至少 8 字符,未保存"
-                else:
-                    db.set_setting("relay_go_ssid", s[:32])
-                    db.set_setting("relay_go_pass", p[:63])
-                    msg = "已保存(SSID 由承载组件管理,此处仅记录)"
+                wfd.diag()
+                msg = "诊断已生成(platform_data/log/net_diag.txt)"
             elif act == "savenet2":
-                db.set_setting("relay_bind_ics",
-                                "1" if request.form.get("bind_ics") == "1" else "0")
-                db.set_setting("relay_keep_hotspot",
-                                "1" if request.form.get("keep_hotspot") == "1" else "0")
                 pip = request.form.get("portal_ip", "").strip()
                 db.set_setting("relay_portal_ip", pip[:15] if pip else "")
-                msg = "网络设置已保存"
+                db.set_setting("auto_nettrace",
+                               "1" if request.form.get("auto_trace") == "1"
+                               else "0")
+                msg = "设置已保存(门户覆盖=强制包含地址)"
             elif act == "mode":
                 m = request.form.get("mode", "probe")
                 if m in ("probe", "hijack", "pass"):
                     db.set_setting("dns_mode", m)
                     msg = "DNS 模式:%s(即时生效)" % m
             elif act == "savehijack":
-                db.set_setting("hijack_domains", request.form.get("domains", "")[:2000])
+                db.set_setting("hijack_domains",
+                               request.form.get("domains", "")[:2000])
                 msg = "劫持名单已保存(即时生效)"
             elif act == "addhijack":
                 d = request.form.get("d", "").strip().lower()
                 if d:
                     cur = db.get_setting("hijack_domains", "")
                     if d not in cur:
-                        db.set_setting("hijack_domains", (cur + "\n" + d).strip())
+                        db.set_setting("hijack_domains",
+                                       (cur + "\n" + d).strip())
                     msg = "已加入:%s" % d
+            elif act == "nettrace":
+                secs = 30 if request.form.get("short") else 60
+                from .network import nettrace
+                if nettrace.last().get("running"):
+                    msg = "已有取证在运行,请稍候刷新"
+                else:
+                    threading.Thread(target=nettrace.run,
+                                     args=(secs, "manual"), daemon=True).start()
+                    msg = "抓包已启动(%ds),稍候刷新本页下载" % secs
+            elif act == "killproxy":
+                v = "1" if request.form.get("v") == "1" else "0"
+                db.set_setting("kill_dns_proxy", v)
+                wfd._fw_clear()
+                wfd._fw_sync()
+                msg = "L10 厂商代理阻断:%s" % ("开启" if v == "1" else "关闭")
+            elif act == "cleanaddr":
+                _ok, msg = wfd.clean_address(request.form.get("ip", ""),
+                                             request.form.get("if", ""))
         st = wfd.status()
-        _st_map = {"running": ("green", "运行中"), "partial": ("orange", "部分就绪"),
+        _st_map = {"running": ("green", "运行中"),
+                   "partial": ("orange", "部分就绪"),
                    "stopped": ("red", "已停止")}
         st_chip, st_text = _st_map.get(st.get("state", "stopped"),
                                        ("red", "未知"))
@@ -340,100 +402,129 @@ def register(app):
         for ts, ip, host, hij in reversed(dns_server.dns_log_snapshot()):
             logrows += ("<tr><td class='tip'>%s</td><td>%s</td><td>%s</td>"
                         "<td><span class='chip %s'>%s</span></td>"
-                        "<td><form method='post' action='/admin/dns' style='display:inline'>"
+                        "<td><form method='post' action='/admin/dns' "
+                        "style='display:inline'>"
                         "<input type='hidden' name='act' value='addhijack'>"
                         "<input type='hidden' name='d' value='%s'>"
                         "<button class='mini'>劫持</button></form></td></tr>"
                         % (time.strftime("%H:%M:%S", time.localtime(ts)),
                            esc(ip), esc(host[:40]),
                            "red" if hij else "green",
-                           "劫持" if hij else "转发",
-                           esc(host)))
+                           "劫持" if hij else "转发", esc(host)))
         macs = _clients(st.get("go_ip"))
         mrows = "".join("<tr><td>%s</td><td>%s</td></tr>" % (esc(a), esc(b))
                         for a, b in macs)
         orows = "".join("<tr><td>%s</td><td>%s</td><td class='%s'>%s</td></tr>"
-                        % (esc(d), esc(ip), "tip" if s != "ok" else "chip", esc(s))
+                        % (esc(d), esc(ip), "tip" if s != "ok" else "chip",
+                           esc(s))
                         for d, ip, s in _probe_outbound())
-        body = (ui.back_btn("/admin")
-                + ("<p class='err'>" + esc(msg) + "</p>" if msg else "")
-                + "".join("<p class='err'>预检告警:%s</p>" % esc(a) for a in (st.get("alerts") or []))
-                + "<h3>网络</h3>"
-                + ("<h4>DIRECT 直连网络</h4>"
-                   "<p>状态:<span class='chip %s'>%s</span> · GO IP:%s · DNS:<span class='chip %s'>%s %s</span>"
-                   " · 移动热点:%s</p>"
-                   "<p class='tip'>SSID 由本机承载组件(投屏/投影服务)管理;"
-                   "Relay 只接管 DNS/防火墙/ICS。</p>"
-                   "<form method='post' action='/admin/dns' style='display:inline'>"
-                   "<input type='hidden' name='act' value='wfdon'>"
-                   "<button class='mini'>启动链路</button></form> "
-                   "<form method='post' action='/admin/dns' style='display:inline'>"
-                   "<input type='hidden' name='act' value='wfdoff'>"
-                   "<button class='mini'>停止链路</button></form> "
-                   "<form method='post' action='/admin/dns' style='display:inline'>"
-                   "<input type='hidden' name='act' value='heal'>"
-                   "<button class='mini'>链路自愈</button></form> "
-                   "<form method='post' action='/admin/dns' style='display:inline'>"
-                   "<input type='hidden' name='act' value='stophotspot'>"
-                   "<button class='mini'>停止移动热点</button></form> "
-                   "<form method='post' action='/admin/dns' style='display:inline'>"
-                   "<input type='hidden' name='act' value='resetdns'>"
-                   "<button class='mini'>重置 DNS</button></form> "
-                   "<form method='post' action='/admin/dns' style='display:inline'>"
-                   "<input type='hidden' name='act' value='diag'>"
-                   "<button class='mini'>网络诊断</button></form>"
-                   "<form method='post' action='/admin/dns'>"
-                   "<input type='hidden' name='act' value='savenet2'>"
-                   "<p style='margin-top:8px'>ICS 绑定(GO 无 DHCP 时开)"
-                   "<label class='chk'><input type='checkbox' name='bind_ics' value='1'%s></label>"
-                   " · 保留移动热点(双网并存)"
-                   "<label class='chk'><input type='checkbox' name='keep_hotspot' value='1'%s></label>"
-                   " · 门户 IP 覆盖"
-                   "<input name='portal_ip' value='%s' placeholder='自动' "
-                   "style='width:140px;display:inline-block;padding:6px'>"
-                   "<button class='mini'>保存设置</button></p></form>"
-                   "<p class='tip'>首次部署:先点「网络诊断」,按 net_diag.txt "
-                   "中 [2]/[3]/[5] 判断 GO 是否自带 DHCP;无 DHCP 时勾选「ICS 绑定」。"
-                   "hijack 模式可常开(教师机经 NRPT 绕行不受影响)。</p>"
-                   % (st_chip, st_text, esc(st.get("go_ip") or "未检测到"),
-                      dns_chip, dns_text, esc(st.get("dns_ans") or ""),
-                      "开" if st.get("hotspot") else "关",
-                      " checked" if st.get("bind_ics") else "",
-                      " checked" if st.get("keep_hotspot") else "",
-                      esc(db.get_setting("relay_portal_ip", ""))))
-                + ("<h4>DNS</h4>"
-                   "<p>模式:probe=仅劫持下方名单;hijack=白名单之外全部劫持"
-                   "(封闭网络用);pass=全部转发。名单仅对 Relay 网络客户端生效,"
-                   "教师机不受影响。</p>"
-                   "<form method='post' action='/admin/dns'>"
-                   "<input type='hidden' name='act' value='mode'>"
-                   "<select name='mode' style='width:100%%;padding:10px'>"
-                   "<option value='probe' %s>probe(探测/名单)</option>"
-                   "<option value='hijack' %s>hijack(全部)</option>"
-                   "<option value='pass' %s>pass(转发)</option>"
-                   "</select><button class='mini'>切换</button></form>"
-                   "<form method='post' action='/admin/dns'>"
-                   "<input type='hidden' name='act' value='savehijack'>"
-                   "<textarea name='domains' rows='4' "
-                   "placeholder='自定义劫持域名,每行一个'>%s</textarea>"
-                   "<button class='mini'>保存</button></form>"
-                   % ("selected" if mode == "probe" else "",
-                      "selected" if mode == "hijack" else "",
-                      "selected" if mode == "pass" else "",
-                      esc(db.get_setting("hijack_domains", ""))))
-                + "<h4>DNS 查询</h4>"
-                  "<table><tr><th>时间</th><th>来源</th><th>域名</th><th>状态</th><th></th></tr>"
-                + (logrows or "<tr><td colspan='5' class='tip'>暂无</td></tr>")
-                + "</table>"
-                + ("<h4>客户端(%d)</h4>" % len(macs))
-                + "<table><tr><th>IP</th><th>MAC</th></tr>"
-                + (mrows or "<tr><td colspan='2' class='tip'>无</td></tr>")
-                + "</table>"
-                + "<h4>出站连通</h4>"
-                  "<table><tr><th>域名</th><th>解析</th><th>状态</th></tr>"
-                + orows + "</table>"
-                + "<p class='tip'><a href='/admin'>返回管理中心</a></p>"
-                + ui.FOOTER)
+        trace_state, trace_list = _trace_rows(st)
+        exrows = ""
+        for e in (st.get("extras") or []):
+            exrows += ("<tr><td>%s</td><td>%s(ifIndex=%s)</td>"
+                       "<td><form method='post' action='/admin/dns' "
+                       "style='display:inline'>"
+                       "<input type='hidden' name='act' value='cleanaddr'>"
+                       "<input type='hidden' name='ip' value='%s'>"
+                       "<input type='hidden' name='if' value='%s'>"
+                       "<button class='mini'>清理</button></form></td></tr>"
+                       % (esc(e["ip"]), esc(e["alias"]), esc(str(e["if"])),
+                          esc(e["ip"]), esc(str(e["if"]))))
+        body = (ui.back_btn("/admin") +
+                ("<p class='err'>" + esc(msg) + "</p>" if msg else "") +
+                "".join("<p class='err'>告警:%s</p>" % esc(a)
+                        for a in (st.get("alerts") or [])) +
+                "<h3>网络</h3>" +
+                ("<p>状态:<span class='chip %s'>%s</span> · DNS(聚合):"
+                 "<span class='chip %s'>%s %s</span> · 移动热点:%s · "
+                 "L10:%s</p>" % (
+                     st_chip, st_text, dns_chip, dns_text,
+                     esc(st.get("dns_ans") or ""),
+                     "开" if st.get("hotspot") else "关",
+                     "<span class='chip green'>阻断厂商代理</span>"
+                     if st.get("kill") else
+                     "<span class='chip red'>关</span>")) +
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='wfdon'>"
+                "<button class='mini'>启动链路</button></form> "
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='wfdoff'>"
+                "<button class='mini'>停止链路</button></form> "
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='heal'>"
+                "<button class='mini'>链路自愈</button></form> "
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='killproxy'>"
+                "<input type='hidden' name='v' value='%s'>"
+                "<button class='mini'>L10 %s</button></form> "
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='stophotspot'>"
+                "<button class='mini'>停止热点</button></form> "
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='resetdns'>"
+                "<button class='mini'>重置 DNS</button></form> "
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='diag'>"
+                "<button class='mini'>网络诊断</button></form>" % (
+                    "0" if st.get("kill") else "1",
+                    "关闭" if st.get("kill") else "开启") +
+                "<h4>逐网络状态(强制门户的实际保证)</h4>"
+                "<table><tr><th>地址/网卡</th><th>DNS</th><th>活跃度</th>"
+                "<th>门户</th></tr>" + _net_cards(st) + "</table>" +
+                "<h4>NetTrace 取证</h4>"
+                "<p class='tip'>自动抓包(DIRECT 网络出现时):%s · 上次:%s</p>"
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='nettrace'>"
+                "<button class='mini'>抓包 60s</button></form> "
+                "<form method='post' action='/admin/dns' style='display:inline'>"
+                "<input type='hidden' name='act' value='nettrace'>"
+                "<input type='hidden' name='short' value='1'>"
+                "<button class='mini'>抓包 30s</button></form>"
+                "<form method='post' action='/admin/dns'>"
+                "<input type='hidden' name='act' value='savenet2'>"
+                "<p style='margin-top:8px'>自动抓包"
+                "<label class='chk'><input type='checkbox' name='auto_trace' "
+                "value='1'%s></label> · 门户地址强制包含"
+                "<input name='portal_ip' value='%s' placeholder='自动' "
+                "style='width:140px;display:inline-block;padding:6px'>"
+                "<button class='mini'>保存设置</button></p></form>" % (
+                    "开" if st.get("auto_trace") else "关", trace_state,
+                    " checked" if st.get("auto_trace") else "",
+                    esc(db.get_setting("relay_portal_ip", ""))) +
+                "<p class='tip'>取证包(判定 A/B/C 的依据:DHCP DNS 选项/"
+                "实例计数对比/抓包差值):</p>" + (trace_list or
+                                             "<p class='tip'>尚无</p>") +
+                ("<h4>非门户地址(可清理,如早期实验残留)</h4>"
+                 "<table><tr><th>地址</th><th>网卡</th><th></th></tr>"
+                 + exrows + "</table>" if exrows else "") +
+                "<h4>DNS</h4>"
+                "<p>模式:probe=仅劫持名单;hijack=白名单外全劫持(封闭网络用);"
+                "pass=全部转发。</p>"
+                "<form method='post' action='/admin/dns'>"
+                "<input type='hidden' name='act' value='mode'>"
+                "<select name='mode' style='width:100%%;padding:10px'>"
+                "<option value='probe' %s>probe</option>"
+                "<option value='hijack' %s>hijack</option>"
+                "<option value='pass' %s>pass</option></select>"
+                "<button class='mini'>切换</button></form>"
+                "<form method='post' action='/admin/dns'>"
+                "<input type='hidden' name='act' value='savehijack'>"
+                "<textarea name='domains' rows='4' "
+                "placeholder='自定义劫持域名,每行一个'>%s</textarea>"
+                "<button class='mini'>保存</button></form>" % (
+                    "selected" if mode == "probe" else "",
+                    "selected" if mode == "hijack" else "",
+                    "selected" if mode == "pass" else "",
+                    esc(db.get_setting("hijack_domains", ""))) +
+                "<h4>DNS 查询</h4><table><tr><th>时间</th><th>来源</th>"
+                "<th>域名</th><th>状态</th><th></th></tr>" +
+                (logrows or "<tr><td colspan='5' class='tip'>暂无</td></tr>") +
+                "</table>" + ("<h4>客户端(%d)</h4>" % len(macs)) +
+                "<table><tr><th>IP</th><th>MAC</th></tr>" +
+                (mrows or "<tr><td colspan='2' class='tip'>无</td></tr>") +
+                "</table><h4>出站连通</h4><table><tr><th>域名</th><th>解析</th>"
+                "<th>状态</th></tr>" + orows + "</table>" +
+                "<p class='tip'><a href='/admin'>返回管理中心</a></p>" + ui.FOOTER)
         return ui.shell("网络", body)
 
 
