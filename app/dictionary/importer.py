@@ -6,7 +6,6 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
-
 from . import mobi
 
 M = None
@@ -15,6 +14,7 @@ DB = SRC = None
 _import_lock = threading.Lock()
 _imp = {"state": "idle", "book": "", "count": 0, "err": "", "ts": 0.0}
 IMPORT_COMMIT = 2000
+HIST_KEEP = 10            # 最近查询保留的不同词条数
 
 
 def setup(m, logger, db_path, src_dir):
@@ -143,17 +143,27 @@ def search(q, cap=20, book_ids=None):
 
 
 def hist_add(u, q):
+    """记录一次查询。同词只保留一条:先删旧记录再插入,时间戳=最近一次;
+    最后按时间裁到 HIST_KEEP 条。大小写不敏感(与检索一致)。"""
+    q = re.sub(r"\s+", " ", str(q or "")).strip()[:60]
+    if not q:
+        return
     try:
-        M.dbq(DB, "INSERT INTO history(user,q,ts) VALUES(?,?,?)", (u, q[:60], time.time()))
+        M.dbq(DB, "DELETE FROM history WHERE user=? AND q=? COLLATE NOCASE", (u, q))
+        M.dbq(DB, "INSERT INTO history(user,q,ts) VALUES(?,?,?)", (u, q, time.time()))
         M.dbq(DB, "DELETE FROM history WHERE user=? AND rowid NOT IN "
-                  "(SELECT rowid FROM history WHERE user=? ORDER BY ts DESC LIMIT 10)", (u, u))
+                  "(SELECT rowid FROM history WHERE user=? ORDER BY ts DESC LIMIT %d)"
+                  % HIST_KEEP, (u, u))
     except Exception:
         pass
 
 
 def hist_list(u):
+    """最近查询,每个词只出现一次(旧库里的重复词按最近一次合并)。"""
     try:
         return [r[0] for r in M.dbq(DB, "SELECT q FROM history WHERE user=? "
-                                        "ORDER BY ts DESC LIMIT 10", (u,))]
+                                      "GROUP BY q COLLATE NOCASE "
+                                      "ORDER BY MAX(ts) DESC LIMIT %d" % HIST_KEEP,
+                                   (u,))]
     except Exception:
         return []

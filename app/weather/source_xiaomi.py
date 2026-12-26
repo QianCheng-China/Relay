@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 """小米天气数据源(MIUI 同源,免 Key)。
+
 搜索:wtr-v3/location/city/search?name=
 数据:wtr-v3/weather/all?latitude&longitude&locationKey&days=15&appKey=weather20151024
      &sign=zUFJoAR2ZVrDy1vF3D07&isGlobal=false&locale=zh_cn
 字段值可能是裸数字、{"value":x} 或带单位字符串,统一用 wxcodes.num_loose 取数。
+
+时间字段:日出日落/月升月落统一经 _hhmm_local —— 自带时区的(Z / +08:00)换算到
+本机时区,不带的视为本地时间。月升月落以本地 Meeus 计算为准(接口 moonRiseSet
+时间为 UTC,直接显示会差 8 小时),经纬度无效时才退回接口值。
 """
 import json
 import re
@@ -11,8 +16,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 from urllib.parse import quote as _uq
-
 import requests as _rq
+from . import wxcodes as W
 
 S = {}
 _fetch_lock = threading.Lock()
@@ -29,6 +34,7 @@ _TIME_RE = re.compile(r"T?(\d{1,2}):(\d{2})")
 _HOUR_RE = re.compile(r"T(\d{1,2})$")
 _DATE_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{2})")
 _D_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
+_TZ_RE = re.compile(r"(Z|z|[+-]\d{2}:?\d{2})\s*$")
 
 
 def setup(api, log, db_path, get_city_fn):
@@ -58,8 +64,8 @@ def search_city(q):
         if not isinstance(it, dict) or not it.get("locationKey"):
             continue
         out.append({"name": it.get("name", ""), "aff": it.get("affiliation", ""),
-                    "key": it["locationKey"], "lat": it.get("latitude", "0"),
-                    "lon": it.get("longitude", "0")})
+                    "key": it["locationKey"],
+                    "lat": it.get("latitude", "0"), "lon": it.get("longitude", "0")})
     return out
 
 
@@ -111,13 +117,52 @@ def _hhmm_any(t, fallback=0):
     return "%02d:00" % (fallback % 24)
 
 
+def _tz_minutes(s):
+    """时间字符串自带的时区偏移(分钟):Z → 0;+08:00 → 480;无时区信息 → None。"""
+    m = _TZ_RE.search(str(s or ""))
+    if not m:
+        return None
+    tok = m.group(1)
+    if tok in ("Z", "z"):
+        return 0
+    try:
+        return (1 if tok[0] == "+" else -1) * (int(tok[1:3]) * 60 + int(tok[-2:]))
+    except ValueError:
+        return None
+
+
+def _local_dt(t):
+    """接口时间 → 本地 naive datetime:自带时区的(Z / +08:00)换算到本机时区,
+    不带的视为已是本地时间;解析失败返回 None。"""
+    s = str(t or "").strip()
+    if not s:
+        return None
+    dt = _to_dt(s)
+    if dt is None:
+        return None
+    tz = _tz_minutes(s)
+    if tz is not None:
+        dt = dt + timedelta(minutes=W.local_off_min() - tz)
+    return dt
+
+
+def _hhmm_local(t):
+    """接口时间 → 本地 HH:MM(空输入 → "")。完整日期时间按时区换算;
+    其余('13T12'、'09:17'、纯小时数)沿用 _hhmm_any 原样取小时。"""
+    s = str(t or "").strip()
+    if not s:
+        return ""
+    dt = _local_dt(s)
+    return dt.strftime("%H:%M") if dt is not None else _hhmm_any(s)
+
+
 def _to_dt(s):
     m = _DATE_RE.search(str(s or ""))
     if not m:
         return None
     try:
         return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
-                        int(m.group(4)), int(m.group(5)))
+                         int(m.group(4)), int(m.group(5)))
     except Exception:
         return None
 
@@ -140,12 +185,10 @@ def _wcode(x):
 
 
 def _parse(j, lat=None, lon=None):
-    from . import wxcodes as W
     cur = j.get("current") or {}
     fd = j.get("forecastDaily") or {}
     fh = j.get("forecastHourly") or {}
     base = datetime.now()
-
     desc, icon = W.wmo(cur.get("weather"))
     wind = cur.get("wind") if isinstance(cur.get("wind"), dict) else {}
     spd = W.num_loose(_pick(wind, "speed"))
@@ -161,19 +204,14 @@ def _parse(j, lat=None, lon=None):
     dew = W.num_loose(_pick(cur, "dewPoint", "dew"))
     if dew is None:
         dew = W.dew_point(tempv, hum)
-
-    # 风的文字描述(仅作备用字段,界面由 main.py 自行拼装)
     wind_txt = ""
     if spd is not None:
-        wind_txt = "%s %s km/h %d级" % (W.wind_dir(deg), "%.0f" % spd,
-                                        W.wind_level(spd))
-
+        wind_txt = "%s %s km/h %d级" % (W.wind_dir(deg), "%.0f" % spd, W.wind_level(spd))
     now = {"temp": tempv, "text": desc, "icon": icon, "feels": feels,
            "humidity": hum, "pressure": W.num_loose(_pick(cur, "pressure")),
            "vis": vis, "clouds": clouds, "precip": precip,
-           "uv": W.uv_level(uvn), "uvn": uvn,
-           "deg": deg, "spd": spd, "lvl": W.wind_level(spd), "gust": gust,
-           "dew": dew, "wind": wind_txt}
+           "uv": W.uv_level(uvn), "uvn": uvn, "deg": deg, "spd": spd,
+           "lvl": W.wind_level(spd), "gust": gust, "dew": dew, "wind": wind_txt}
 
     # ---------- 逐日 ----------
     wv = _box(fd.get("weather")) or []
@@ -201,34 +239,38 @@ def _parse(j, lat=None, lon=None):
         pop = W.num_loose(pp[i]) if i < len(pp) else None
         daily.append({"label": lab, "icon": W.wmo(code)[1],
                       "lo": W.num_loose(titem.get("to")),
-                      "hi": W.num_loose(titem.get("from")),
-                      "pop": pop})
+                      "hi": W.num_loose(titem.get("from")), "pop": pop})
 
-    # ---------- 日出日落 ----------
+    # ---------- 日出日落(带时区的换算到本地) ----------
     sun = None
     sr = _box(fd.get("sunRiseSet")) or []
     if sr and isinstance(sr[0], dict):
-        rr, ss = sr[0].get("from"), sr[0].get("to")
-        dtr, dts = _to_dt(rr), _to_dt(ss)
+        dtr, dts = _local_dt(sr[0].get("from")), _local_dt(sr[0].get("to"))
         daylen = int((dts - dtr).total_seconds() // 60) if dtr and dts else None
-        sun = {"rise": _hhmm_any(rr), "set": _hhmm_any(ss), "daylen": daylen}
+        sun = {"rise": dtr.strftime("%H:%M") if dtr else _hhmm_local(sr[0].get("from")),
+               "set": dts.strftime("%H:%M") if dts else _hhmm_local(sr[0].get("to")),
+               "daylen": daylen}
 
     # ---------- 月相 ----------
+    # 月相名:优先接口字段。月升月落:优先本地 Meeus 计算——接口 moonRiseSet
+    # 时间为 UTC 且常无时区标记(满月显示"月出 09:17"= 本地 17:17 少了 8 小时),
+    # 只有经纬度无效、本地算不出时才退回接口值(带时区标记的换算到本地)。
     moon = W.moon_info(base)
     mp = _box(fd.get("moonPhase")) or []
     if mp:
         nm = W.moon_from_api(mp[0])
         if nm:
             moon["name"] = nm
-    mr = _box(fd.get("moonRiseSet")) or []
-    if mr and isinstance(mr[0], dict):
-        moon["rise"] = _hhmm_any(mr[0].get("from"))
-        moon["set"] = _hhmm_any(mr[0].get("to"))
-    if not moon.get("rise") and not moon.get("set"):
-        ms = W.moon_rise_set(base, lat, lon)
-        if ms:
-            moon["rise"] = ms.get("rise") or ""
-            moon["set"] = ms.get("set") or ""
+    moon["rise"], moon["set"] = "", ""
+    ms = W.moon_rise_set(base, lat, lon)
+    if ms:
+        moon["rise"] = ms.get("rise") or ""
+        moon["set"] = ms.get("set") or ""
+    if not moon["rise"] and not moon["set"]:
+        mr = _box(fd.get("moonRiseSet")) or []
+        if mr and isinstance(mr[0], dict):
+            moon["rise"] = _hhmm_local(mr[0].get("from"))
+            moon["set"] = _hhmm_local(mr[0].get("to"))
 
     # ---------- 逐小时 ----------
     times = _box(fh.get("time")) or []
@@ -236,11 +278,9 @@ def _parse(j, lat=None, lon=None):
     hw = _box(fh.get("weather")) or []
     hq = _box(fh.get("aqi")) or []
     hpop_raw = _box(fh.get("precipitationProbability")) or []
-
     if not times and htemps:
         times = [(base + timedelta(hours=i)).strftime("%Y-%m-%dT%H:00")
                  for i in range(len(htemps))]
-
     start = 0
     now_dt = base.replace(minute=0, second=0, microsecond=0)
     for i, t in enumerate(times):
@@ -248,7 +288,6 @@ def _parse(j, lat=None, lon=None):
         if dt is not None and dt >= now_dt:
             start = i
             break
-
     hourly = []
     for i in range(start, min(start + 24, len(htemps))):
         t = times[i] if i < len(times) else ""
@@ -292,7 +331,6 @@ def _parse(j, lat=None, lon=None):
                 alerts.append({"title": str(t), "desc": str(d)[:160]})
     except Exception:
         alerts = []
-
     return {"now": now, "hourly": hourly, "daily": daily, "aqi": aqiobj,
             "sun": sun, "moon": moon, "alerts": alerts}
 
@@ -307,7 +345,7 @@ def _cache_put(kind, data):
 
 def cache_get():
     rows = S["api"].dbq(S["db"], "SELECT data,ts FROM cache WHERE kind=? "
-                        "ORDER BY id DESC LIMIT 1", ("wx",))
+                       "ORDER BY id DESC LIMIT 1", ("wx",))
     if not rows:
         return None, 0
     try:
@@ -325,9 +363,8 @@ def fetch(force=False):
         if not city:
             return False, "未选择城市"
         try:
-            j = _get(ALL_URL.format(lat=city.get("lat", "0"),
-                                    lon=city.get("lon", "0"),
-                                    key=_uq(city["key"])))
+            j = _get(ALL_URL.format(lat=city.get("lat", "0"), lon=city.get("lon", "0"),
+                                     key=_uq(city["key"])))
             wx = _parse(j, city.get("lat"), city.get("lon"))
             _cache_put("wx", json.dumps(wx, ensure_ascii=False))
             _last_fetch = time.time()

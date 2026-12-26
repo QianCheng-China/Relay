@@ -5,24 +5,30 @@ import re
 from datetime import datetime as _dtm, timedelta as _td
 
 WMO = {0: ("晴", "sunny"), 1: ("多云", "partly"), 2: ("阴", "overcast"),
-       3: ("阵雨", "shower"), 4: ("雷阵雨", "thunder"), 5: ("雷阵雨伴有冰雹", "hail"),
-       6: ("小雨", "lightrain"), 7: ("中雨", "rain"), 8: ("大雨", "heavyrain"),
-       9: ("暴雨", "heavyrain"), 10: ("大暴雨", "heavyrain"), 11: ("特大暴雨", "heavyrain"),
-       12: ("阵雪", "snow"), 13: ("小雪", "snow"), 14: ("中雪", "snow"), 15: ("大雪", "snow"),
-       16: ("暴雪", "snow"), 17: ("雾", "fog"), 18: ("冻雨", "sleet"), 19: ("沙尘暴", "dust"),
-       20: ("小到中雨", "lightrain"), 21: ("中到大雨", "rain"), 22: ("大到暴雨", "heavyrain"),
-       23: ("暴雨到大暴雨", "heavyrain"), 24: ("大暴雨到特大暴雨", "heavyrain"),
-       25: ("小到中雪", "snow"), 26: ("中到大雪", "snow"), 27: ("大到暴雪", "snow"),
-       28: ("浮尘", "dust"), 29: ("扬沙", "dust"), 30: ("沙尘暴", "dust"),
-       31: ("强沙尘暴", "dust"), 32: ("浓雾", "fog"), 33: ("冻雨", "sleet"),
-       34: ("雪", "snow"), 35: ("雨夹雪", "sleet"), 36: ("阵雪", "snow"),
-       37: ("冻雨", "sleet"), 38: ("沙尘", "dust"), 39: ("大雾", "fog"),
-       40: ("霾", "haze"), 41: ("中到重度霾", "haze"), 42: ("重度霾", "haze"),
-       43: ("重到严重霾", "haze"), 44: ("强浓雾", "fog"), 45: ("浓雾", "fog"),
-       46: ("大雾", "fog"), 47: ("轻雾", "fog"), 48: ("雾", "fog")}
-
+       3: ("阵雨", "shower"), 4: ("雷阵雨", "thunder"),
+       5: ("雷阵雨伴有冰雹", "hail"), 6: ("小雨", "lightrain"),
+       7: ("中雨", "rain"), 8: ("大雨", "heavyrain"),
+       9: ("暴雨", "heavyrain"), 10: ("大暴雨", "heavyrain"),
+       11: ("特大暴雨", "heavyrain"), 12: ("阵雪", "snow"),
+       13: ("小雪", "snow"), 14: ("中雪", "snow"), 15: ("大雪", "snow"),
+       16: ("暴雪", "snow"), 17: ("雾", "fog"), 18: ("冻雨", "sleet"),
+       19: ("沙尘暴", "dust"), 20: ("小到中雨", "lightrain"),
+       21: ("中到大雨", "rain"), 22: ("大到暴雨", "heavyrain"),
+       23: ("暴雨到大暴雨", "heavyrain"),
+       24: ("大暴雨到特大暴雨", "heavyrain"),
+       25: ("小到中雪", "snow"), 26: ("中到大雪", "snow"),
+       27: ("大到暴雪", "snow"), 28: ("浮尘", "dust"),
+       29: ("扬沙", "dust"), 30: ("沙尘暴", "dust"),
+       31: ("强沙尘暴", "dust"), 32: ("浓雾", "fog"),
+       33: ("冻雨", "sleet"), 34: ("雪", "snow"),
+       35: ("雨夹雪", "sleet"), 36: ("阵雪", "snow"),
+       37: ("冻雨", "sleet"), 38: ("沙尘", "dust"),
+       39: ("大雾", "fog"), 40: ("霾", "haze"),
+       41: ("中到重度霾", "haze"), 42: ("重度霾", "haze"),
+       43: ("重到严重霾", "haze"), 44: ("强浓雾", "fog"),
+       45: ("浓雾", "fog"), 46: ("大雾", "fog"),
+       47: ("轻雾", "fog"), 48: ("雾", "fog")}
 WMO_KEYS = set(v[1] for v in WMO.values()) | {"cloudy", "sleet"}
-
 # 旧缓存兼容:历史数据里存的是 emoji
 EMOJI2KEY = {"☀": "sunny", "⛅": "partly", "☁": "overcast", "🌦": "shower",
              "⛈": "thunder", "🌧": "rain", "🌨": "snow", "🌫": "fog",
@@ -117,12 +123,9 @@ def uv_level(v):
 
 
 # ---------- 月相 ----------
-SYNODIC = 29.53058867          # 朔望月长度(天)
-_REF_NEW = 947182440.0         # 参考新月时刻:2000-01-06 18:14 UTC
-
-MOON_PHASES = ["新月", "娥眉月", "上弦月", "盈凸月",
-               "满月", "亏凸月", "下弦月", "残月"]
-
+SYNODIC = 29.53058867  # 朔望月长度(天)
+_REF_NEW = 947182440.0  # 参考新月时刻:2000-01-06 18:14 UTC
+MOON_PHASES = ["新月", "娥眉月", "上弦月", "盈凸月", "满月", "亏凸月", "下弦月", "残月"]
 MOON_API_NAMES = {
     "new": "新月", "new moon": "新月", "newmoon": "新月",
     "waxingcrescent": "娥眉月", "waxing_crescent": "娥眉月",
@@ -131,7 +134,8 @@ MOON_API_NAMES = {
     "full": "满月", "fullmoon": "满月", "full_moon": "满月",
     "waninggibbous": "亏凸月", "waning_gibbous": "亏凸月",
     "thirdquarter": "下弦月", "third_quarter": "下弦月",
-    "lastquarter": "下弦月", "waningcrescent": "残月", "waning_crescent": "残月"}
+    "lastquarter": "下弦月",
+    "waningcrescent": "残月", "waning_crescent": "残月"}
 
 
 def moon_info(dt):
@@ -183,12 +187,12 @@ def _moon_radec(jd):
     Mp = 134.9633964 + 477198.8675055*T + 0.0087414*T*T + T**3/69699.0 - T**4/14712000.0
     F = 93.2720950 + 483202.0175233*T - 0.0036539*T*T - T**3/3526000.0 + T**4/863310000.0
     lon = (Lp + 6.288774*s(r(Mp)) + 1.274027*s(r(2*D - Mp)) + 0.658314*s(r(2*D))
-           + 0.213618*s(r(2*Mp)) - 0.185116*s(r(M)) - 0.114332*s(r(2*F))
+           + 0.213618*s(r(2*Mp)) - 0.185116*s(r(M)) + 0.114332*s(r(2*F))
            + 0.058793*s(r(2*D - 2*Mp)) + 0.057066*s(r(2*D - M - Mp))
            + 0.053322*s(r(2*D + Mp)) + 0.045758*s(r(2*D - M))
-           - 0.040923*s(r(M - Mp)) - 0.034720*s(r(D))
-           - 0.030383*s(r(M + Mp)) + 0.015327*s(r(2*D - 2*F))
-           - 0.012528*s(r(Mp + 2*F)) + 0.010980*s(r(Mp - 2*F)))
+           - 0.040923*s(r(M - Mp)) - 0.034720*s(r(D)) - 0.030383*s(r(M + Mp))
+           + 0.015327*s(r(2*D - 2*F)) - 0.012528*s(r(Mp + 2*F))
+           + 0.010980*s(r(Mp - 2*F)))
     lat = (5.128122*s(r(F)) + 0.280602*s(r(Mp + F)) + 0.277693*s(r(Mp - F))
            + 0.173237*s(r(2*D - F)) + 0.055413*s(r(2*D - Mp + F))
            + 0.046271*s(r(2*D - Mp - F)) + 0.032573*s(r(2*D + F))
@@ -196,9 +200,9 @@ def _moon_radec(jd):
     eps = 23.4392911 - 0.0130042*T
     lam, bet, e = r(lon % 360.0), r(lat), r(eps)
     ra = math.degrees(math.atan2(s(lam)*math.cos(e) - math.tan(bet)*s(e),
-                                 math.cos(lam))) % 360.0
-    dec = math.degrees(math.asin(max(-1.0, min(1.0,
-        s(bet)*math.cos(e) + math.cos(bet)*s(e)*s(lam)))))
+                                math.cos(lam))) % 360.0
+    dec = math.degrees(math.asin(max(-1.0, min(1.0, s(bet)*math.cos(e)
+                                               + math.cos(bet)*s(e)*s(lam)))))
     return ra, dec
 
 
@@ -207,12 +211,26 @@ def _moon_alt(jd, lat, lon):
     gmst = (280.46061837 + 360.98564736629 * (jd - 2451545.0)) % 360.0
     H = math.radians((gmst + lon) % 360.0 - ra)
     phi, dec_r = math.radians(lat), math.radians(dec)
-    return math.degrees(math.asin(max(-1.0, min(1.0,
-        math.sin(phi)*math.sin(dec_r) + math.cos(phi)*math.cos(dec_r)*math.cos(H)))))
+    return math.degrees(math.asin(max(-1.0, min(1.0, math.sin(phi)*math.sin(dec_r)
+                                                + math.cos(phi)*math.cos(dec_r)*math.cos(H)))))
+
+
+def local_off_min():
+    """本机时区偏移(分钟):astimezone 取不到时退回 now−utcnow。"""
+    try:
+        off = _dtm.now(_dtm.timezone.utc).astimezone().utcoffset()
+        if off is not None:
+            return int(off.total_seconds() // 60)
+    except Exception:
+        pass
+    try:
+        return int(round((_dtm.now() - _dtm.utcnow()).total_seconds() / 60.0))
+    except Exception:
+        return 0
 
 
 def moon_rise_set(day_local, lat, lon):
-    """计算某地某日月升月落;经纬度无效时返回 {}。"""
+    """计算某地某日月升月落(本地时间);经纬度无效时返回 {}。"""
     try:
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError):
@@ -221,10 +239,7 @@ def moon_rise_set(day_local, lat, lon):
         return {}
     if abs(lat) < 0.01 and abs(lon) < 0.01:
         return {}
-    try:
-        off = _dtm.now(_dtm.timezone.utc).astimezone().utcoffset() or _td(0)
-    except Exception:
-        off = _td(0)
+    off = _td(minutes=local_off_min())
     start = _dtm(day_local.year, day_local.month, day_local.day) - off
     h0, step = 0.125, 6
     prev_alt = None
@@ -242,7 +257,6 @@ def moon_rise_set(day_local, lat, lon):
 
     def fmt(d):
         return (d + off).strftime("%H:%M") if d else ""
-
     return {"rise": fmt(rise), "set": fmt(sett)}
 
 
@@ -278,9 +292,8 @@ def heat_index(t, rh):
     if t < 27.0:
         return None
     return (-8.784695 + 1.61139411*t + 2.33854883*rh - 0.14611605*t*rh
-            - 0.012308094*t*t - 0.016424828*rh*rh
-            + 0.002211732*t*t*rh + 0.00072546*t*rh*rh
-            - 0.000003582*t*t*rh*rh)
+            - 0.012308094*t*t - 0.016424828*rh*rh + 0.002211732*t*t*rh
+            + 0.00072546*t*rh*rh - 0.000003582*t*t*rh*rh)
 
 
 # ---------- 描述文案 ----------
