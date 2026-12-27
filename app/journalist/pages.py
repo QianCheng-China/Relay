@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""读者页面:/journalist(今日要闻/继续阅读/主题/搜索)、/journalist/read(背景框/分页/中英对照)、
-img/dict/trans 路由。文章入库即可见;摘要/主题在 AI 处理后补上。
+"""读者页面。硬约束:学生只能看到 正文文本 + 正文中的图片 + 本 App 自己的导航/词典/对照;
+不出现任何站外链接与原文地址;只有 AI 处理完成(ai_state='ok')的文章可见。
 滚动位置由 ui.shell 自带的 hold_loc_js 按 URL 记;本 App 记"上次文章/页码"。"""
 import json
 import re
@@ -14,6 +14,7 @@ from flask import jsonify, redirect, request, send_from_directory
 from . import aiworker, core, textproc
 from .core import bp
 
+A_TAG = re.compile(r"<a\b[^>]*>(.*?)</a\s*>", re.I | re.S)
 CSS = ("<style>.jcard{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:10px;margin:8px 0}"
        ".jcard.pin{border-color:#f59e0b}.jsum{color:#374151;font-size:14px;margin:4px 0}"
        "details.jbg{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;margin:8px 0}"
@@ -46,8 +47,13 @@ JS = """<script>
  });
 })();
 </script>"""
-COLS = ("a.id,a.src,s.name,a.title,a.title_zh,a.lang,a.summary,a.tags,a.topics,a.published,"
-        "a.npages,a.pinned,a.fetched,a.ai_state")
+COLS = ("a.id,a.src,s.name,a.title,a.title_zh,a.lang,a.summary,a.points,a.tags,a.topics,a.published,"
+        "a.npages,a.pinned,a.fetched")
+
+
+def _safe_body(html):
+    """渲染前最后一道:剥正文里残留的 <a>(旧数据),只留文字。图片已是本地地址。"""
+    return A_TAG.sub(r"\1", html or "")
 
 
 def _topics():
@@ -55,45 +61,41 @@ def _topics():
 
 
 def _list(topic=None, kw=None, limit=40, offset=0):
-    """全部文章:入库即可见(不要求 AI 完成);摘要/主题在 AI 处理后补上。"""
-    where, args = [], []
-    if topic:                                     # 主题标签在 AI 处理后才有
+    """只列 AI 处理完成的文章。"""
+    where, args = ["a.ai_state='ok'"], []
+    if topic:
         where.append("(',' || a.topics || ',') LIKE '%,' || ? || ',%'")   # ? 必须在字符串外拼接
         args.append(int(topic))
     if kw:
-        where.append("(a.title LIKE ? OR a.title_zh LIKE ? OR a.tags LIKE ?)")
+        where.append("(a.title_zh LIKE ? OR a.title LIKE ? OR a.tags LIKE ?)")
         args += ["%" + kw + "%"] * 3
     return core.q("SELECT " + COLS + " FROM j_articles a JOIN j_sources s ON s.id=a.src WHERE "
-                  + (" AND ".join(where) or "1=1")
-                  + " ORDER BY a.pinned DESC, a.fetched DESC LIMIT ? OFFSET ?", tuple(args + [limit, offset]))
+                  + " AND ".join(where) + " ORDER BY a.pinned DESC, a.fetched DESC LIMIT ? OFFSET ?",
+                  tuple(args + [limit, offset]))
 
 
 def _today():
-    """今天抓到的文章:入库即显示,AI 完成的排前(不因 Key 未配置而空白)。"""
     d0 = time.strftime("%Y-%m-%d")
     day0 = time.mktime(time.strptime(d0, "%Y-%m-%d"))
-    return core.q("SELECT " + COLS + " FROM j_articles a JOIN j_sources s ON s.id=a.src "
-                  "WHERE a.fetched>=? OR substr(a.published,1,10)=? "
-                  "ORDER BY a.pinned DESC, (a.ai_state='ok') DESC, a.fetched DESC LIMIT 10", (day0, d0))
+    return core.q("SELECT " + COLS + " FROM j_articles a JOIN j_sources s ON s.id=a.src WHERE a.ai_state='ok' "
+                  "AND (a.fetched>=? OR substr(a.published,1,10)=?) "
+                  "ORDER BY a.pinned DESC, a.fetched DESC LIMIT 10", (day0, d0))
 
 
 def _card(r, tp):
-    (aid, _sid, sname, title, tzh, lang, summ, tags, topics, pub, np, pin, ft, ai) = r
-    if lang == "en" and tzh and tzh != title:
+    (aid, _sid, sname, title, tzh, lang, summ, _pts, tags, topics, pub, np, pin, ft) = r
+    if lang == "en" and tzh:
         head = "%s<br><span class='tip'>%s</span>" % (esc(tzh), esc(title))
     else:
         head = esc(tzh or title)
-    chips = "".join("<a class='chip' href='/journalist?t=%d'>%s</a>" % (i, esc(tp[i][1]))
+    chips = "".join("<span class='chip' style='border-color:%s'>%s</span>" % (tp[i][4], esc(tp[i][1]))
                     for i in json.loads(topics or "[]") if i in tp)
     tg = "".join("<span class='chip'>%s</span>" % esc(t) for t in json.loads(tags or "[]")[:3])
     when = pub[:16] if pub else datetime.fromtimestamp(ft or time.time()).strftime("%m-%d %H:%M")
     return ("<div class='jcard%s'><a href='/journalist/read?aid=%d'><b>%s</b></a>"
-            "<div class='tip'>%s · %s · %d 页%s%s%s</div>%s<div>%s%s</div></div>"
-            % (" pin" if pin else "", aid, head, esc(sname), esc(when), np,
-               " ★置顶" if pin else "", " 英文" if lang == "en" else "",
-               " <span class='chip'>AI 处理中</span>" if ai == "todo" else
-               (" <span class='chip'>AI 未处理</span>" if ai != "ok" else ""),
-               ("<div class='jsum'>%s</div>" % esc(summ[:120])) if summ else "", chips, tg))
+            "<div class='tip'>%s · %d 页%s</div><div class='jsum'>%s</div><div>%s%s</div></div>"
+            % (" pin" if pin else "", aid, head, esc(when), np, " · 置顶" if pin else "",
+               esc(summ[:120]), chips, tg))
 
 
 @bp.route("/journalist")
@@ -128,21 +130,19 @@ def home():
         url(0), "on" if not tid else "",
         "".join("<a href='/journalist?t=%d' class='%s'>%s</a>" % (i, "on" if i == tid else "", esc(r[1]))
                 for i, r in sorted(tp.items()) if r[3]))
-    prog = core.q("SELECT p.aid,p.page,a.title,a.title_zh,a.npages,s.name FROM j_progress p "
-                  "JOIN j_articles a ON a.id=p.aid JOIN j_sources s ON s.id=a.src WHERE p.uname=? "
+    prog = core.q("SELECT p.aid,p.page,a.title,a.title_zh,a.npages FROM j_progress p "
+                  "JOIN j_articles a ON a.id=p.aid WHERE p.uname=? AND a.ai_state='ok' "
                   "ORDER BY p.ts DESC LIMIT 5", (u,))
-    cont = "".join("<p><a href='/journalist/read?aid=%d&p=%d'>%s</a> <span class='tip'>%s · 第 %d/%d 页</span></p>"
-                   % (r[0], r[1], esc(r[3] or r[2]), esc(r[5]), r[1], r[4]) for r in prog)
+    cont = "".join("<p><a href='/journalist/read?aid=%d&p=%d'>%s</a> <span class='tip'>第 %d/%d 页</span></p>"
+                   % (r[0], r[1], esc(r[3] or r[2]), r[1], r[4]) for r in prog)
     rows = _list(tid, kw, 40, off)
-    st = core.q("SELECT count(*),sum(ai_state='todo') FROM j_articles")[0]
-    note = ("<p class='tip'>%d 篇正在整理摘要与主题,稍后自动补上。</p>" % st[1]) if st[1] else ""
     body = ("<h3>今日要闻</h3>" + ("".join(_card(r, tp) for r in _today()) or "<p class='tip'>今天暂无</p>")
             + "<h3>继续阅读</h3>" + (cont or "<p class='tip'>无</p>")
-            + "<h3>全部</h3>" + bar + note
+            + "<h3>全部</h3>" + bar
             + "<form method='get' action='/journalist'><input name='q' value='%s' placeholder='搜索标题/标签'>"
-              "<button class='mini'>搜索</button></form>" % esc(kw)
+              "<button class='mini' type='submit'>搜索</button></form>" % esc(kw)
             + ("".join(_card(r, tp) for r in rows) or
-               "<p class='tip'>暂无文章:请管理员在 /admin/journalist 添加来源(保存后自动抓取)</p>")
+               "<p class='tip'>暂无可阅读的文章。</p>")
             + ("<p><a href='%s'>更多 ›</a></p>" % url(off + 40) if len(rows) >= 40 else ""))
     return core.page("Journalist", body, "/home", CSS)
 
@@ -157,32 +157,32 @@ def read():
     except ValueError:
         aid = 0
     r = core.q("SELECT a.title,a.title_zh,a.lang,a.summary,a.points,a.tags,a.topics,a.published,a.pages,"
-               "a.npages,s.name,a.url,a.ai_state,a.trans,a.trans_state,a.trans_err FROM j_articles a "
+               "a.npages,s.name,a.trans,a.trans_state,a.trans_err,a.ai_state FROM j_articles a "
                "JOIN j_sources s ON s.id=a.src WHERE a.id=?", (aid,)) if aid else []
     if not r:
-        return core.page("Journalist", "<p class='err'>文章不存在</p><p><a href='/journalist'>返回</a></p>", "", CSS)
+        return core.page("Journalist", "<p class='err'>文章不存在</p><p><a href='/journalist'>返回</a></p>",
+                         "", CSS)
+    if r[0][15] != "ok":                           # 闸门:AI 未处理完的文章不对读者开放
+        return core.page("Journalist", "<p class='tip'>这篇文章还在整理中,请稍后再来。</p>"
+                                      "<p><a href='/journalist'>返回列表</a></p>", "", CSS)
     core.hold()
-    (title, tzh, lang, summ, pts, tags, topics, pub, pages, np, sname, url, ai,
-     trans, tstate, terr) = r[0]
-    pages = json.loads(pages or "[]") or [""]
+    (title, tzh, lang, summ, pts, tags, topics, pub, pages, np, sname, trans, tstate, terr, _ai) = r[0]
+    pages = [_safe_body(p) for p in (json.loads(pages or "[]") or [""])]
     try:
         pg = max(1, min(int(request.args.get("p") or 1), len(pages)))
     except ValueError:
         pg = 1
     core.q("INSERT OR REPLACE INTO j_progress VALUES(?,?,?,?)", (u, aid, pg, time.time()))
     tp = _topics()
-    chips = "".join("<a class='chip' href='/journalist?t=%d'>%s</a>" % (i, esc(tp[i][1]))
+    chips = "".join("<span class='chip' style='border-color:%s'>%s</span>" % (tp[i][4], esc(tp[i][1]))
                     for i in json.loads(topics or "[]") if i in tp)
     pts_li = "".join("<li>%s</li>" % esc(x) for x in json.loads(pts or "[]"))
     box = ("<details class='jbg' open><summary>%s</summary>"
-           "<div class='tip'>%s · %s · %s%s</div>%s<div class='jsum'>%s</div><ol>%s</ol><div>%s%s</div>"
-           "<div class='tip'><a href='%s' target='_blank'>查看原文</a></div></details>"
-           % (esc(tzh or title), esc(sname), esc(pub[:16]), esc("中文" if lang == "zh" else "英文"),
-              "" if ai == "ok" else " · AI 未处理",
-              "" if (lang == "zh" or not tzh) else "<div class='tip'>%s</div>" % esc(title),
+           "<div class='tip'>%s · %s · %s</div>%s<div class='jsum'>%s</div><ol>%s</ol><div>%s%s</div></details>"
+           % (esc(tzh or title), esc(sname), esc(pub[:16]), "中文" if lang == "zh" else "英文",
+              "" if (lang == "zh" or not tzh or tzh == title) else "<div class='tip'>%s</div>" % esc(title),
               esc(summ), pts_li, chips,
-              "".join("<span class='chip'>%s</span>" % esc(t) for t in json.loads(tags or "[]")), esc(url)))
-    # ---- 中英对照:分页按块切、<p> 不跨页 → 本页 <p> 的全局序号 = 前几页 <p> 数 ----
+              "".join("<span class='chip'>%s</span>" % esc(t) for t in json.loads(tags or "[]"))))
     trans = json.loads(trans) if trans else {}
     show = bool(trans) and request.args.get("tr") != "0"
     html = pages[pg - 1]
@@ -198,16 +198,14 @@ def read():
     acts = []
     if lang == "en":
         if trans:
-            acts.append("<a href='/journalist/read?aid=%d&p=%d&tr=%d'>对照:%s</a>"
+            acts.append("<a href='/journalist/read?aid=%d&p=%d&tr=%d'>中英对照:%s</a>"
                         % (aid, pg, 0 if show else 1, "开" if show else "关"))
         elif tstate == "todo":
-            acts.append("<span class='tip'>对照翻译排队中…</span>")
+            acts.append("<span class='tip'>中英对照排队中…</span>")
         else:
             acts.append("<form method='post' action='/journalist/trans' style='display:inline'>"
                         "<input type='hidden' name='aid' value='%d'>"
-                        "<button class='mini'>生成中英对照</button></form>" % aid)
-    if tstate == "err":
-        acts.append("<span class='err'>翻译失败:%s</span>" % esc(terr or ""))
+                        "<button class='mini' type='submit'>生成中英对照</button></form>" % aid)
     tr_q = "" if show else "&tr=0"
     nav = ("<div class='jnav'>%s <span>第 %d/%d 页</span> %s</div>"
            % ("<a href='/journalist/read?aid=%d&p=%d%s'>‹ 上一页</a>" % (aid, pg - 1, tr_q)

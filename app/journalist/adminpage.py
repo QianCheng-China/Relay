@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """/admin/journalist:来源(cfg 可编辑/可测试)、主题、参数、置顶、维护、翻译批量。
-新增来源保存即自动抓首轮;「用此配置测试」只验证不入库。"""
+新增来源保存即自动抓首轮;「用此配置测试」只验证不入库。本页仅管理员可达,可含站点地址。"""
 import json
 import time
 from html import escape as esc
@@ -31,8 +31,8 @@ def _src_form(s=None, cfg_txt=None, lang=None):
             "<input type='checkbox' name='enabled' value='1'%s> 启用</p>"
             "<p>cfg 规则(JSON)<br><textarea name='cfg' rows='10' "
             "style='font-family:Consolas,monospace;font-size:13px;width:95%%'>%s</textarea></p>"
-            "<button class='mini'>保存</button> "
-            "<button class='mini' name='test' value='1'>用此配置测试(不入库)</button> "
+            "<button class='mini' type='submit'>保存</button> "
+            "<button class='mini' name='test' value='1' type='submit'>用此配置测试(不入库)</button> "
             "<a href='/admin/journalist'>取消</a></form>"
             "<p class='tip'>载入预设(填表用,可改可删):%s</p>%s"
             % ("编辑" if s.get("id") else "添加", int(s.get("id") or 0), esc(s.get("name", "")),
@@ -50,10 +50,9 @@ def _admin():
         act = request.form.get("act", "")
         try:
             if act == "src_save" and request.form.get("test"):
-                # 测试:结果与正在编辑的表单一起回显,便于调参
                 return core.page("Journalist 管理",
                                  "<p class='tip'>以下为测试结果(不入库,读者看不到)。确认无误后点「保存」;"
-                                 "保存后自动抓取首轮,读者页约 1 分钟内可见。</p>"
+                                 "保存后自动抓取首轮;AI 处理完成后读者才可见。</p>"
                                  + sources.test_cfg(request.form.get("cfg", "{}"))
                                  + _src_form(_form_state(request.form), request.form.get("cfg", "{}")),
                                  "/admin")
@@ -80,8 +79,8 @@ def _admin():
                                " VALUES(?,?,?,?,?,?,?)", vals)
                         sid = core.q("SELECT id FROM j_sources WHERE kind=? AND url=? ORDER BY id DESC LIMIT 1",
                                      (cfg["kind"], cfg["url"][:300]))[0][0]
-                        worker.fetch_now(sid)      # 新来源立即抓首轮,不必再点「抓取」
-                        msg = "来源已添加:已自动开始首轮抓取(约 1 分钟后刷新;读者页随后可见)"
+                        worker.fetch_now(sid)      # 新来源立即抓首轮
+                        msg = "来源已添加:已自动开始首轮抓取;AI 处理完成后读者才可见"
             elif act == "src_toggle":
                 core.q("UPDATE j_sources SET enabled=1-enabled WHERE id=?", (request.form["id"],))
             elif act == "src_del":
@@ -154,12 +153,12 @@ def _admin():
         rows += ("<tr><td><b>%s</b>%s</td><td>%s</td><td class='tip'>%s</td><td>%s</td><td>%d/%d</td>"
                  "<td class='tip'>%s%s</td>"
                  "<td><form method='post' style='display:inline'><input type='hidden' name='act' value='src_fetch'>"
-                 "<input type='hidden' name='id' value='%d'><button class='mini'>抓取</button></form> "
+                 "<input type='hidden' name='id' value='%d'><button class='mini' type='submit'>抓取</button></form> "
                  "<a href='/admin/journalist?edit=%d'>编辑/测试</a> "
                  "<form method='post' style='display:inline'><input type='hidden' name='act' value='src_toggle'>"
-                 "<input type='hidden' name='id' value='%d'><button class='mini'>%s</button></form> "
+                 "<input type='hidden' name='id' value='%d'><button class='mini' type='submit'>%s</button></form> "
                  "<form method='post' style='display:inline'><input type='hidden' name='act' value='src_del'>"
-                 "<input type='hidden' name='id' value='%d'><button class='mini'>删</button></form></td></tr>"
+                 "<input type='hidden' name='id' value='%d'><button class='mini' type='submit'>删</button></form></td></tr>"
                  % (esc(s[1]), "" if s[5] else " <span class='chip red'>停</span>", esc(s[2]), esc(s[3][:60]),
                     esc(s[4]), int(s[6] or 0), int(s[7] or 0),
                     time.strftime("%m-%d %H:%M", time.localtime(float(s[8]))) if s[8] else "—",
@@ -170,11 +169,11 @@ def _admin():
         "<tr><td><form method='post' style='display:inline'><input type='hidden' name='act' value='topic_edit'>"
         "<input type='hidden' name='id' value='%d'><input name='name' value='%s' style='width:70px'>"
         "<input name='color' value='%s' style='width:70px'><input name='kw' value='%s' style='width:240px'>"
-        "<button class='mini'>保存</button></form></td><td>%d 篇</td>"
+        "<button class='mini' type='submit'>保存</button></form></td><td>%d 篇</td>"
         "<td><form method='post' style='display:inline'><input type='hidden' name='act' value='topic_toggle'>"
-        "<input type='hidden' name='id' value='%d'><button class='mini'>%s</button></form> "
+        "<input type='hidden' name='id' value='%d'><button class='mini' type='submit'>%s</button></form> "
         "<form method='post' style='display:inline'><input type='hidden' name='act' value='topic_del'>"
-        "<input type='hidden' name='id' value='%d'><button class='mini'>删</button></form></td></tr>"
+        "<input type='hidden' name='id' value='%d'><button class='mini' type='submit'>删</button></form></td></tr>"
         % (i, esc(r[1]), esc(r[4]), esc(r[2]), core.q(COUNT_IN_TOPIC, (i,))[0][0],
            i, "停" if not r[3] else "启", i) for i, r in sorted(tp.items()))
     n = core.q("SELECT count(*),sum(ai_state='ok'),sum(ai_state='todo'),sum(ai_state IN ('err','skip')),"
@@ -200,9 +199,9 @@ def _admin():
              "<input name='name' placeholder='主题' style='width:70px'>"
              "<input name='color' value='#2563eb' style='width:70px'>"
              "<input name='kw' placeholder='关键词,关键词' style='width:240px'>"
-             "<button class='mini'>添加</button></form> "
-             "<form method='post' style='display:inline'><button class='mini' name='act' value='retopic'>"
-             "按当前主题重算全部</button></form>")
+             "<button class='mini' type='submit'>添加</button></form> "
+             "<form method='post' style='display:inline'><input type='hidden' name='act' value='retopic'>"
+             "<button class='mini' type='submit'>按当前主题重算全部</button></form>")
     body += ("<h4>参数</h4><form method='post'><input type='hidden' name='act' value='params'>"
              "一文最多主题 <input name='j_topic_max' value='%d' style='width:50px'> · 每页约 "
              "<input name='j_page_chars' value='%d' style='width:60px'> 字 · 每日 AI 概要 "
@@ -210,26 +209,26 @@ def _admin():
              "<input name='j_trans_daily' value='%d' style='width:50px'> 篇 · 保留 "
              "<input name='j_keep_days' value='%d' style='width:50px'> 天 · 每篇最多 "
              "<input name='j_img_max' value='%d' style='width:40px'> 图 · 图片总量 "
-             "<input name='j_img_mb' value='%d' style='width:60px'> MB<button class='mini'>保存</button></form>"
+             "<input name='j_img_mb' value='%d' style='width:60px'> MB<button class='mini' type='submit'>保存</button></form>"
              % tuple(par[k] for k in ("j_topic_max", "j_page_chars", "j_daily_cap", "j_trans_daily",
                                       "j_keep_days", "j_img_max", "j_img_mb")))
     body += ("<h4>维护</h4><p>"
              "<form method='post' style='display:inline'><input type='hidden' name='act' value='ai_retry'>"
-             "<button class='mini'>重试失败/跳过的 AI 概要</button></form> "
+             "<button class='mini' type='submit'>重试失败/跳过的 AI 概要</button></form> "
              "<form method='post' style='display:inline'><input type='hidden' name='act' value='trans_batch'>"
              "为最近 <input name='n' value='10' style='width:40px'> 篇英文文章生成中英对照"
-             "<button class='mini'>入队</button></form> "
+             "<button class='mini' type='submit'>入队</button></form> "
              "<form method='post' style='display:inline'><input type='hidden' name='act' value='trans_retry'>"
-             "<button class='mini'>重试失败翻译</button></form> "
+             "<button class='mini' type='submit'>重试失败翻译</button></form> "
              "<form method='post' style='display:inline'><input type='hidden' name='act' value='clean'>"
-             "<button class='mini'>清理过期</button></form></p>"
+             "<button class='mini' type='submit'>清理过期</button></form></p>"
              "<p class='tip'>AI Key 与 Assistant/Resource 共用(模型 = 管理页 ai_model);Journalist 单线程、"
              "概要篇间 1.5s / 翻译 3s;Key 未配置时概要保持待处理、翻译保持排队,每 10 分钟自动重试;"
-             "文章入库后读者即可阅读,摘要/主题在 AI 处理后补上。</p>")
+             "只有 AI 处理完成的文章才对读者可见(未处理的读者页为空);Key 未配置时请在「通用」里配置后点「重试」。</p>")
     body += ("<h4>置顶</h4><table>" + "".join(
         "<tr><td>%s</td><td><form method='post' style='display:inline'>"
         "<input type='hidden' name='act' value='pin'><input type='hidden' name='id' value='%d'>"
-        "<button class='mini'>%s</button></form></td></tr>"
+        "<button class='mini' type='submit'>%s</button></form></td></tr>"
         % (esc((r[1] or r[0])[:50]), r[2], "取消置顶" if r[3] else "置顶")
         for r in core.q("SELECT title,title_zh,id,pinned FROM j_articles WHERE ai_state='ok' "
                         "ORDER BY pinned DESC, fetched DESC LIMIT 40")) + "</table>")

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""来源解析与抓取。规则全部是每源 cfg(JSON) —— 引擎零站点分支;PRESETS 只是填表数据。"""
+"""来源解析与抓取。规则全部是每源 cfg(JSON) —— 引擎零站点分支;PRESETS 只是填表数据。
+硬约束:入库前剥掉正文中的全部 <a>(只留文字),图片全部本地化,学生只能看到文本+图片。"""
 import json
 import re
 import time
@@ -8,6 +9,8 @@ from html import escape as esc, unescape
 from urllib.parse import urljoin, urlparse
 
 from . import core, textproc
+
+A_TAG = re.compile(r"<a\b[^>]*>(.*?)</a\s*>", re.I | re.S)   # 入库前剥掉正文中的链接,只留文字
 
 PRESETS = {
     "page·新华网栏目(示例)": {"kind": "page", "url": "https://www.news.cn/politics/", "interval_min": 30},
@@ -210,7 +213,9 @@ def canon(u):
 
 def fetch_article(sid, sname, lang, cfg, it):
     d = fetch_item(cfg, it)
-    body, meta = textproc.localize(textproc.ensure_html(d["content"]), cfg.get("img_base") or it["url"],
+    # 学生只能看到文本+图片:入库前剥掉正文中的全部 <a>(保留文字),外站地址不进入任何读者页面
+    content = A_TAG.sub(r"\1", textproc.ensure_html(d["content"]))
+    body, meta = textproc.localize(content, cfg.get("img_base") or it["url"],
                                    referer=_ref(cfg, it) or it["url"])
     pages = textproc.paginate(body)
     text = textproc.txt(body)[:20000]
@@ -255,7 +260,7 @@ def fetch_source(sid):
 
 
 def test_cfg(cfg_txt):
-    """管理页"用此配置测试":与探测脚本同口径,不写库、不下载图片。返回 HTML 片段。"""
+    """管理页"用此配置测试":不写库、不下载图片。返回 HTML 片段(仅管理页可见)。"""
     try:
         cfg = json.loads(cfg_txt or "{}")
         items, status = list_items(cfg, 8)
@@ -264,11 +269,11 @@ def test_cfg(cfg_txt):
         out = "<p>%s · HTTP %d · 列表 %d 条" % (esc(str(cfg.get("kind", "?"))), status, len(items))
         if not items:
             return out + "<br>未取到条目:检查地址 / list_path / 字段名 / link_include / link_hosts</p>"
-        out += "<br>前 3 条:" + "".join("<div class='tip'>%s %s</div>" % (esc(i["url"][:90]), esc(i["title"][:30]))
-                                      for i in items[:3]) + "</p>"
+        out += "<br>前 3 条标题:" + "".join("<div class='tip'>%s</div>" % esc(i["title"][:40] or "(无标题)")
+                                            for i in items[:3]) + "</p>"
         d = fetch_item(cfg, items[0])
-        body, meta = textproc.localize(textproc.ensure_html(d["content"]), cfg.get("img_base") or items[0]["url"],
-                                       dry=True)
+        body, meta = textproc.localize(A_TAG.sub(r"\1", textproc.ensure_html(d["content"])),
+                                       cfg.get("img_base") or items[0]["url"], dry=True)
         text = textproc.txt(body)
         out += ("<p>首篇正文:<b>%s</b> · %s · 标签 %s · %d 字 · &lt;p&gt; %d · 图 %d · 预计 %d 页"
                 "<br><span class='tip'>%s…</span></p>"
