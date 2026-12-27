@@ -1,4 +1,5 @@
 # Relay 3.0 · 课堂平板学习门户
+[!WARNING]该README已严重过时，HighspeedG2304正在测试Relay的3.2版本，请不要参考该README并等待README更新。
 
 Relay 是部署在教师机 Windows 上的课堂网络服务平台。它通过 Windows 承载网络（Hosted Network）与 ICS 建立班级无线网络，并借助 DNS 劫持触发平板操作系统自带的强制门户（Captive Portal）认证机制——学生平板连接热点后自动弹出登录页，无需安装任何客户端。门户内提供 AI 问答、课件查阅、班级作业、词典查询、天气等模块，全部服务运行于教师机本地，仅在需要外部数据（AI 接口、天气源、Classworks KV）时出站访问。
 
