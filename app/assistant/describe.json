@@ -1,8 +1,7 @@
 {
   "name": "Assistant",
-  "version": "1.1.1",
-  "description": "AI 问答",
+  "version": "1.4.0",
+  "description": "课堂 AI 助手（对话 / 审核 / 评分）",
   "home": "/assistant",
-  "hold": ["/result"],
-  "admin": { "path": "/admin/assistant", "title": "Assistant" }
+  "admin": {"path": "/admin/assistant", "title": "Assistant"}
 }

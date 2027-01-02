@@ -182,7 +182,7 @@ def set_net_dev(idx, dev):
         return False, "策略无效"
     tg = _dev_targets()
     if idx not in tg:
-        return False, "该网卡当前没有门户地址(接口已变化,请刷新页面)"
+        return False, "网卡无门户地址"
     try:
         db.set_setting("dns_net_%d" % idx, dev)
     except Exception as e:
@@ -190,7 +190,7 @@ def set_net_dev(idx, dev):
     with _dev_cache_lock:
         _dev_cache["t"] = 0.0
     plog().info("网络策略已保存 ifIndex=%d(%s) → %s", idx, ",".join(tg[idx]), dev)
-    return True, "已保存(%s)" % dev
+    return True, "已保存"
 
 
 def _dev_map_refresh():
@@ -1083,7 +1083,7 @@ def preflight(force=False):
     except Exception:
         admin = False
     rows.append(("管理员权限", admin,
-                 "OK" if admin else "缺失:防火墙/weakhost/raw 抓包都会失败(自启请用 /RL HIGHEST)"))
+                 "OK" if admin else "缺失"))
     ok_ps = False
     if os.path.exists(PS1):
         try:
@@ -1092,9 +1092,9 @@ def preflight(force=False):
         except Exception:
             pass
     rows.append(("wfd_go.ps1", ok_ps,
-                 "OK(仅用于清旧版 NRPT 残留)" if ok_ps
-                 else ("缺失(不影响本版,仅旧版残留需手动清理)" if not os.path.exists(PS1)
-                       else "非纯ASCII/缺 -RestoreDns 入口")))
+                 "OK" if ok_ps
+                 else ("缺失" if not os.path.exists(PS1)
+                       else "非ASCII或缺入口")))
     d = _discover(force=force)
     me = str(os.getpid())
     for label in ("53", "67", "80"):
@@ -1113,16 +1113,16 @@ def preflight(force=False):
         rows.append(("快照目录可写", False, str(e)[:60]))
     bad = [idx for idx, srv in d["dns"].items() if idx > 0 and "127.0.0.1" in (srv or [])]
     rows.append(("教师机网卡 DNS", not bad,
-                 "OK(全部不动)" if not bad else
-                 "ifIndex=%s 仍指向 127.0.0.1(旧版残留),启动后自动按快照还原或需手动改回" % bad))
+                 "OK" if not bad else
+                 "ifIndex=%s 指向 127.0.0.1" % bad))
     cs = _carrier_status(force=force)
     rows.append(("DIRECT 承载服务", cs["running"],
                  "%s 运行中" % cs["name"] if cs["running"]
                  else ("未运行:%s" % cs["name"] if cs["name"]
-                       else "未识别(config.RELY_SERVICE 可指定)")))
+                       else "未识别")))
     ips = portal_set()
     rows.append(("DIRECT 硬件", bool(ips),
-                 "门户地址=%s" % ",".join(ips) if ips else "未发现客户端侧网络(仅热点路径可用)"))
+                 "门户地址=%s" % ",".join(ips) if ips else "未发现客户端侧网络"))
     _PREF["rows"], _PREF["t"] = rows, time.time()
     return rows
 
@@ -1154,9 +1154,9 @@ def _result(p, verb):
         return True, "已运行"
     if p["dns"] == "forwarded":
         plog().warning("DIRECT 链路部分就绪:DNS 转发")
-        return True, "部分就绪(DNS 转发)"
+        return True, "部分就绪"
     plog().warning("DIRECT 链路%s后未就绪:DNS=%s(同步循环/看门狗自动重试)", verb, p["dns"])
-    return True, "启动中(客户端网络尚未就绪)"
+    return True, "启动中"
 
 
 def start():
@@ -1211,10 +1211,10 @@ def heal():
         _sync_all(force=True)
         bad = [n for n in networks() if n["active"] and not n["healthy"]]
         if not bad:
-            return True, "自愈完成(各网络按策略工作)"
+            return True, "自愈完成"
         plog().warning("自愈后仍有 %d 个活跃网络不健康:%s", len(bad),
                        ",".join("%s=%s/%s" % (n["ip"], n["dev"], n["dns"]) for n in bad))
-        return False, "自愈后 %s DNS=%s(看门狗将按退避重试)" % (bad[0]["ip"], bad[0]["dns"])
+        return False, "自愈后 %s DNS=%s" % (bad[0]["ip"], bad[0]["dns"])
 
 
 def shutdown():
@@ -1314,13 +1314,13 @@ def status():
               if not ok and n in ("管理员权限", "80端口", "快照目录可写", "教师机网卡 DNS")]
     for a in adapters:
         if "127.0.0.1" in a["dns"]:
-            alerts.append("教师机网卡 %s(ifIndex=%d) DNS 指向本机:请在系统里改回自动获取"
+            alerts.append("教师机网卡 %s(ifIndex=%d) DNS 指向本机"
                           % (a["alias"], a["idx"]))
     for n in nets:
         if n["active"] and not n["healthy"]:
-            alerts.append("网络 %s[%s] DNS=%s(路径 %s)" % (n["ip"], n["dev"], n["dns"], n["via"]))
+            alerts.append("网络 %s DNS=%s" % (n["ip"], n["dns"]))
             if n["via"] == "proxy" and n["dns"] != "hijack-ok":
-                alerts.append("%s 由厂商代理应答,可尝试 L10" % n["ip"])
+                alerts.append("%s 由厂商代理应答" % n["ip"])
     return {"run": st == "running", "state": st, "go_ip": p["go_ip"],
             "hotspot": p["hotspot"], "dns": p["dns"], "dns_ans": p["dns_ans"],
             "ok": p.get("ok", False),

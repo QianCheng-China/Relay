@@ -1,0 +1,49 @@
+/* Assistant 样式。文件位置:apps/assistant/static/ast.css */
+.ast-wrap{max-width:860px;margin:0 auto;padding:18px}
+.ast-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.ast-top label{font-size:13px;color:#475569}
+.ast-model{padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;font-size:14px}
+.ast-web{display:flex;align-items:center;gap:6px;font-size:13px;color:#475569}
+.ast-conv{display:grid;grid-template-columns:180px 1fr;gap:14px}
+.ast-side{display:flex;flex-direction:column;gap:4px;max-height:56vh;overflow:auto}
+.ast-side button{all:unset;display:block;width:100%;padding:7px 10px;border-radius:8px;
+  font-size:13px;cursor:pointer;color:#334155;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ast-side button.on{background:#e0f2fe;color:#0369a1;font-weight:600}
+.ast-side button:hover{background:#f1f5f9}
+.ast-side .tip{padding:8px}
+.ast-log{height:52vh;overflow:auto;padding:14px;background:#f8fafc;border-radius:12px;
+  border:1px solid #e2e8f0;box-sizing:border-box}
+.ast-msg{margin-bottom:14px}
+.ast-msg .who{font-size:12px;color:#64748b;margin-bottom:3px}
+.ast-msg .body{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;
+  font-size:14px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.ast-msg.u .body{background:#eff6ff;border-color:#bfdbfe}
+.ast-msg.e .body{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+.ast-msg.g .body{background:transparent;border:0;color:#94a3b8;font-size:12px;padding:2px 0}
+.ast-inrow{display:flex;gap:8px;margin-top:10px}
+.ast-inrow textarea{flex:1;min-height:44px;max-height:160px;padding:10px;border-radius:10px;
+  border:1px solid #cbd5e1;font-size:14px;font-family:inherit;resize:vertical;box-sizing:border-box}
+.ast-inrow button{all:unset;padding:0 18px;border-radius:10px;background:#2563eb;color:#fff;
+  cursor:pointer;font-size:14px;display:flex;align-items:center}
+.ast-inrow button:disabled{background:#94a3b8;cursor:not-allowed}
+.ast-ctx{display:flex;align-items:center;gap:8px;font-size:12px;color:#64748b;margin-top:6px}
+.ast-ctx .bar{flex:1;height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden}
+.ast-ctx .bar i{display:block;height:100%;width:0;background:#3b82f6;border-radius:3px;
+  transition:width .3s}
+.ast-ctx .pct{min-width:120px;text-align:right}
+
+/* ---- 管理页 ---- */
+.astm textarea{width:100%;min-height:90px;padding:8px;border-radius:8px;border:1px solid #cbd5e1;
+  font-family:inherit;font-size:13px;box-sizing:border-box}
+.astm .chk{margin-right:14px;font-size:13px}
+.astm .formline{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px}
+.astm input[type=text],.astm input[type=number],.astm input[type=password]{
+  padding:5px 8px;border-radius:6px;border:1px solid #cbd5e1;font-size:13px}
+.astm .btnrow{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
+.astm table{font-size:13px}
+.astm td,.astm th{padding:5px 8px}
+.astm .ok{color:#15803d}
+.astm .bad{color:#b91c1c}
+.astm .warn{color:#b45309}
+.astm pre{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px;
+  font-size:12px;white-space:pre-wrap;max-height:220px;overflow:auto}
