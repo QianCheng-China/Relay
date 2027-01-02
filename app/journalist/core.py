@@ -34,15 +34,15 @@ _state = {"fetch": "idle", "fetch_src": "", "ai": "idle", "ai_aid": 0, "ai_err":
 _etags = {}         # 列表地址 → (ETag, Last-Modified)
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS j_sources(id INTEGER PRIMARY KEY, name TEXT, kind TEXT, url TEXT,
-  cfg TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1, lang TEXT DEFAULT 'zh', keep INTEGER DEFAULT 30,
-  last_fetch REAL DEFAULT 0, last_ok REAL DEFAULT 0, n_ok INTEGER DEFAULT 0, n_err INTEGER DEFAULT 0,
-  last_err TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS j_sources(id INTEGER PRIMARY KEY, name TEXT, url TEXT UNIQUE, lang TEXT DEFAULT 'zh',
+  interval_min INTEGER DEFAULT 30, keep INTEGER DEFAULT 10, enabled INTEGER DEFAULT 1,
+  selector TEXT DEFAULT '', referer TEXT DEFAULT '', last_fetch REAL DEFAULT 0, last_ok REAL DEFAULT 0,
+  n_ok INTEGER DEFAULT 0, n_err INTEGER DEFAULT 0, last_err TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS j_articles(id INTEGER PRIMARY KEY, src INTEGER, canon TEXT UNIQUE, url TEXT,
   title TEXT, title_zh TEXT DEFAULT '', lang TEXT, summary TEXT DEFAULT '', points TEXT DEFAULT '',
   tags TEXT DEFAULT '', topics TEXT DEFAULT '', published TEXT, fetched REAL, pages TEXT,
-  text TEXT DEFAULT '', imgs TEXT DEFAULT '', ai_state TEXT DEFAULT '', ai_err TEXT DEFAULT '',
-  pinned INTEGER DEFAULT 0, npages INTEGER DEFAULT 1,
+  text TEXT DEFAULT '', imgs TEXT DEFAULT '', lead_img TEXT DEFAULT '', content_src TEXT DEFAULT '',
+  ai_state TEXT DEFAULT '', ai_err TEXT DEFAULT '', pinned INTEGER DEFAULT 0, npages INTEGER DEFAULT 1,
   trans TEXT DEFAULT '', trans_state TEXT DEFAULT '', trans_err TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS j_a_fetched ON j_articles(fetched);
 CREATE INDEX IF NOT EXISTS j_a_ai ON j_articles(ai_state);
@@ -51,11 +51,12 @@ CREATE TABLE IF NOT EXISTS j_topics(id INTEGER PRIMARY KEY, name TEXT UNIQUE, kw
 CREATE TABLE IF NOT EXISTS j_progress(uname TEXT, aid INTEGER, page INTEGER, ts REAL, PRIMARY KEY(uname,aid));
 CREATE TABLE IF NOT EXISTS j_meta(k TEXT PRIMARY KEY, v TEXT);
 """
+
 DEFAULTS = {"j_topic_max": "3", "j_page_chars": "1400", "j_daily_cap": "200", "j_trans_daily": "30",
             "j_keep_days": "30", "j_img_max": "30", "j_img_mb": "2048"}
 DEFAULT_TOPICS = [("时政", "习近平,政治局,国务院,中央,会议,讲话", "#dc2626"),
                   ("教育", "教育,学校,学生,教师,高考,校园", "#2563eb"),
-                  ("科技", "科技,人工智能,芯片,航天,火箭,卫星,创新,数字", "#7c3aed"),
+                  ("科技", "科技,人工智能,航天,火箭,卫星,创新,数字", "#7c3aed"),
                   ("经济", "经济,金融,市场,贸易,企业,消费,投资", "#059669"),
                   ("国际", "国际,外交,美国,欧洲,俄罗斯,联合国,访问,会谈", "#d97706"),
                   ("文化", "文化,电影,文学,艺术,图书,展览,非遗", "#db2777"),
@@ -66,32 +67,42 @@ _sess.headers.update(UA)
 
 
 def init(api):
-    """loader 调用:绑定命名空间、建库(WAL)、补列(旧版迁移)、播种默认值/主题。不预置来源。"""
+    """loader 调用:绑定命名空间、建库、旧版迁移(page/json → RSS,清空重来)、播种默认值/主题。"""
     global M, log, DB, IMG_DIR
     M = api
     DB = os.path.join(api.DATA_DIR, "journalist.db")
     IMG_DIR = os.path.join(api.DATA_DIR, "img")
     os.makedirs(IMG_DIR, exist_ok=True)
     try:
-        # 随 App 数据走(与 dictionary 的 dict.log 一致);要放回平台目录就去掉第二个参数
         log = api._mklog("app.journalist", os.path.join(api.DATA_DIR, "journalist.log"))
     except Exception:
         import logging
         log = logging.getLogger("app.journalist")
     c = sqlite3.connect(DB, timeout=30)
+    tabs = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    wiped = False
+    if "j_articles" in tabs:
+        if "lead_img" not in {r[1] for r in c.execute("PRAGMA table_info(j_articles)")}:
+            c.execute("DROP TABLE j_articles")            # 旧结构 → 清空
+            c.execute("DROP TABLE IF EXISTS j_progress")
+            wiped = True
+    if "j_sources" in tabs:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(j_sources)")}
+        if "cfg" in cols or "kind" in cols:
+            c.execute("DROP TABLE j_sources")             # 旧 page/json 来源 → 丢弃
     c.executescript(SCHEMA)
-    for col, ddl in (("trans", "TEXT DEFAULT ''"), ("trans_state", "TEXT DEFAULT ''"),
-                     ("trans_err", "TEXT DEFAULT ''")):
-        try:
-            c.execute("ALTER TABLE j_articles ADD COLUMN %s %s" % (col, ddl))
-        except sqlite3.OperationalError:
-            pass
     c.execute("PRAGMA journal_mode=WAL")
     c.commit()
     c.close()
+    if wiped:
+        for fn in os.listdir(IMG_DIR):
+            try:
+                os.remove(os.path.join(IMG_DIR, fn))
+            except OSError:
+                pass
     for k, v in DEFAULTS.items():
         if not q("SELECT v FROM j_meta WHERE k=?", (k,)):
-            q("INSERT OR IGNORE INTO j_meta VALUES(?,?)", (k, v))
+            q("INSERT OR REPLACE INTO j_meta VALUES(?,?)", (k, v))
     if not q("SELECT id FROM j_topics"):
         for n, kw, col in DEFAULT_TOPICS:
             q("INSERT OR IGNORE INTO j_topics(name,kw,color) VALUES(?,?,?)", (n, kw, col))

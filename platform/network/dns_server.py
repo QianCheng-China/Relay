@@ -1,31 +1,27 @@
 # -*- coding: utf-8 -*-
 """Relay DNS 劫持服务(逐地址多实例冗余版,逐网络策略)。
 
-结构:每个"门户地址"(wfd.portal_ips() 动态发现,如 192.168.153.254、
-192.168.137.1)加 127.0.0.1 各起一个独立实例(UDP+TCP 53),绝不绑 0.0.0.0——
-厂商代理的通配绑定与特定地址绑定可并存,查询按"最具体地址匹配"投递给我们。
+结构:每个"门户地址"(wfd.portal_ips() 动态发现)加 127.0.0.1 各起一个独立实例(UDP+TCP 53),
+绝不绑 0.0.0.0——厂商代理的通配绑定与特定地址绑定可并存,查询按"最具体地址匹配"投递给我们。
 
-策略(教师机上网与平板劫持分离):
- * 127.0.0.1 实例(_MAIN)固定"只劫持名单":_list_set() = 管理页名单 ∪ 探测名单
-   ∪ 移动端门户探测域,再硬排除 Windows NCSI 域名;其余一律转发。
-   教师机网卡 DNS 本版不再被改动;该实例只服务"被指向本机"的查询
-   (管理员手动指向/旧版残留),经它解析的设备正常上网。
- * 门户地址实例按所在客户端侧网卡的管理页设置(wfd.net_dev_by_ip):
-     hijack = 白名单外全部返回门户地址(强劫持);
-     list   = 只劫持 _list_set(),其余转发;
-     pass   = 全部转发(该网段正常上网)。
-   取不到设置(网卡已消失/地址不在任何网卡上)→ hijack(保守)。
- * 白名单永不劫持;管理页名单在所有模式下恒劫持(与旧版一致)。
- * 多 A 应答:实例自身地址排第一;AAAA/HTTPS 空应答,堵 IPv6/ECH 旁路。
+策略:
+* 127.0.0.1 实例(_MAIN)固定"只劫持名单":管理页名单 ∪ 探测名单 ∪ 移动端门户探测域,
+  再硬排除 Windows NCSI;其余转发。教师机网卡 DNS 不被改动。
+* 门户地址实例按所在客户端侧网卡的管理页设置(wfd.net_dev_by_ip):
+  hijack = 白名单外全部返回门户地址;list = 只劫持名单集;pass = 全部转发。
+  取不到设置 → hijack(保守)。
+* 白名单永不劫持;管理页名单在所有模式下恒劫持。
+* 全局直通(dns_failopen=1):门户故障时所有实例、所有域名一律转发上游(管理页一键切换)。
+* 多 A 应答:实例自身地址排第一;AAAA/HTTPS 空应答。
 
-关键机制(与旧版相同):
- * 裸 socket 预检(不设 SO_REUSEADDR):被具体占用即跳过,RETRY_SKIP 秒后重试补位。
- * SELFTEST:向实例地址查询 relay.selftest,应答 A 记录 == 实例自身地址 即"所有权成立"。
- * 实例计数:解析器在构造时注入自己的 entry 引用,q/t 供 wfd.networks() 判定活跃。
+机制:
+* 裸 socket 预检(不设 SO_REUSEADDR):被具体占用即跳过,RETRY_SKIP 秒后重试补位。
+* SELFTEST:查询 relay.selftest,应答 A == 实例地址 即所有权成立。
+* 实例计数 q/t 供 wfd.networks() 判活;域名/来源计数 stats_snapshot() 供管理页统计。
 
 对外契约(wfd/admin/nettrace):
- instance_stats()/selftest(ip)/sync_instances(desired)/stop_instance(ip)
- start()/stop()/dns_log_snapshot();dns_mode() 仅兼容保留。
+  instance_stats()/selftest(ip)/sync_instances(desired)/stop_instance(ip)
+  start()/stop()/dns_log_snapshot()/stats_snapshot();dns_mode() 仅兼容保留。
 """
 import socket
 import threading
@@ -42,10 +38,9 @@ MAX_A = 4
 SELFTEST = "relay.selftest"
 _MAIN = "127.0.0.1"
 RETRY_SKIP = 30
-
 _DEFAULT_WL = {
-    "open.bigmodel.cn", "time.windows.com", "time.aliyun.com",
-    "ntp.aliyun.com", "ntp.tencent.com", "cn.pool.ntp.org",
+    "open.bigmodel.cn", "time.windows.com", "time.aliyun.com", "ntp.aliyun.com",
+    "ntp.tencent.com", "cn.pool.ntp.org",
 }
 _NCSI = {"www.msftconnecttest.com", "dns.msftncs.com", "www.msftncsi.com"}
 _MOBILE_CP = {
@@ -53,13 +48,15 @@ _MOBILE_CP = {
     "connectivitycheck.platform.hicloud.com", "connectivitycheck.ipv6.samsung.com",
     "connectivitycheck.samsung.com", "connect.rom.miui.com", "captive.apple.com",
 }
-
-_instances = {}          # ip -> entry
+_instances = {}
 _skipped = set()
 _lock = threading.RLock()
 _self_started = [False]
 _log = deque(maxlen=120)
 _log_lock = threading.Lock()
+_domains = {}
+_clients = {}
+_stats_lock = threading.Lock()
 
 
 def _whitelist():
@@ -89,19 +86,22 @@ def _probe_hosts():
 
 
 def _list_set():
-    """list 策略的劫持集:管理页名单 ∪ 探测名单 ∪ 移动端门户探测域。"""
     return _hijack_list() | _probe_hosts() | _MOBILE_CP
 
 
 def _host_hijack():
-    """127.0.0.1 实例专用:_list_set() 硬排除 Windows NCSI——否则教师机会被
-    系统判定"需登录网络",弹门户并限制部分 UWP 应用。"""
     return _list_set() - _NCSI
 
 
+def _failopen():
+    """全局直通:门户故障时所有实例一律转发上游。"""
+    try:
+        return db.get_setting("dns_failopen", "0") == "1"
+    except Exception:
+        return False
+
+
 def dev_of(local):
-    """实例策略。_MAIN 固定 list;门户地址实例按所在网卡的管理页设置;
-    读不到(网卡消失/地址不在网卡上/异常)→ hijack(保守)。"""
     if local == _MAIN:
         return "list"
     try:
@@ -112,12 +112,10 @@ def dev_of(local):
 
 
 def dns_mode():
-    """兼容保留:全局模式已弃用,策略按网卡设置(wfd.net_dev)。"""
     return "pernet"
 
 
 def _portal_ips():
-    """劫持目标集合:wfd.portal_ips()(缓存非阻塞)∪ 默认网关。"""
     ips = []
     try:
         from . import wfd
@@ -143,6 +141,32 @@ def _log_append(src, name, hij):
         _log.append((_time.time(), src, name, hij))
 
 
+def _stat_bump(src, name, hij):
+    """域名/来源计数;定容,超限时裁掉最低频的一半。"""
+    with _stats_lock:
+        d = _domains.setdefault(name, [0, 0])
+        d[0] += 1
+        d[1] += 1 if hij else 0
+        c = _clients.setdefault(src or "?", [0, 0])
+        c[0] += 1
+        c[1] += 1 if hij else 0
+        if len(_domains) > 1000:
+            for k, _v in sorted(_domains.items(), key=lambda x: x[1][0])[:500]:
+                del _domains[k]
+        if len(_clients) > 500:
+            for k, _v in sorted(_clients.items(), key=lambda x: x[1][0])[:250]:
+                del _clients[k]
+
+
+def stats_snapshot():
+    """管理页统计:域名/来源各按查询数降序前 15 → [(名称, 查询, 劫持)]。"""
+    with _stats_lock:
+        dom = sorted(_domains.items(), key=lambda x: -x[1][0])[:15]
+        cli = sorted(_clients.items(), key=lambda x: -x[1][0])[:15]
+    return {"domains": [(k, v[0], v[1]) for k, v in dom],
+            "clients": [(k, v[0], v[1]) for k, v in cli]}
+
+
 def dns_log_snapshot():
     with _log_lock:
         return list(_log)
@@ -159,9 +183,6 @@ def _upstream(data):
 
 
 class _Resolver(BaseResolver):
-    """每个实例一个解析器。local=实例地址;entry=该实例的计数条目,
-    构造时注入、与实例同生命周期(事后替换无效:DNSServer 只认构造时的对象)。"""
-
     def __init__(self, local, entry):
         BaseResolver.__init__(self)
         self.local = local
@@ -174,28 +195,30 @@ class _Resolver(BaseResolver):
         if name == SELFTEST:
             reply = request.reply()
             if request.q.qtype == QTYPE.A:
-                reply.add_answer(RR(request.q.qname, QTYPE.A,
-                                   rdata=A(self.local), ttl=0))
+                reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A(self.local), ttl=0))
             return reply
         try:
             src = handler.client_address[0]
         except Exception:
             src = ""
         if _match(name, _whitelist()):
-            hij = False                       # 白名单:任何实例、任何模式不劫持
+            hij = False
         elif self.local == _MAIN:
-            hij = _match(name, _host_hijack())  # 只劫持名单(排除 NCSI),其余转发
+            hij = _match(name, _host_hijack())
         else:
             dev = dev_of(self.local)
             if _match(name, _hijack_list()):
-                hij = True                    # 管理页名单:所有模式恒劫持
+                hij = True
             elif dev == "hijack":
                 hij = True
             elif dev == "list":
                 hij = _match(name, _list_set())
             else:
                 hij = False
+        if hij and _failopen():
+            hij = False
         _log_append(src, name, hij)
+        _stat_bump(src, name, hij)
         if not hij:
             try:
                 return DNSRecord.parse(_upstream(request.pack()))
@@ -210,18 +233,16 @@ class _Resolver(BaseResolver):
                 ips = [self.local] + [ip for ip in ips if ip != self.local]
             for ip in ips[:MAX_A]:
                 reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A(ip), ttl=10))
-        return reply                          # 非 A(AAAA/HTTPS)空应答
+        return reply
 
 
 def _pick(cls):
     if issubclass(cls, ThreadingMixIn):
         return cls
-    return type("Threaded" + cls.__name__, (ThreadingMixIn, cls),
-                {"daemon_threads": True})
+    return type("Threaded" + cls.__name__, (ThreadingMixIn, cls), {"daemon_threads": True})
 
 
 def _can_bind(address, tcp):
-    """裸 socket 预检,不设 SO_REUSEADDR:被具体占用即 False。"""
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM)
     try:
         s.bind((address, DNS_PORT))
@@ -236,8 +257,8 @@ def _make(address, tcp, entry):
     if not _can_bind(address, tcp):
         return None, "port busy"
     try:
-        d = DNSServer(_Resolver(address, entry), address=address, port=DNS_PORT,
-                      tcp=tcp, server=_pick(TCPServer if tcp else UDPServer),
+        d = DNSServer(_Resolver(address, entry), address=address, port=DNS_PORT, tcp=tcp,
+                      server=_pick(TCPServer if tcp else UDPServer),
                       logger=DNSLogger("-request,-reply,-truncated"))
         threading.Thread(target=d.start, daemon=True).start()
         return d, ""
@@ -254,10 +275,7 @@ def _stop_entry(e):
 
 
 def sync_instances(desired):
-    """按期望地址集增删实例(幂等)。调用方应传入完整期望集(本函数只追加
-    127.0.0.1,不会移除期望集内的地址)。被具体占用的条目每 RETRY_SKIP 秒重试。"""
-    desired = [ip for ip in dict.fromkeys(list(desired) + [_MAIN])
-               if ip and not ip.startswith("169.254")]
+    desired = [ip for ip in dict.fromkeys(list(desired) + [_MAIN]) if ip and not ip.startswith("169.254")]
     now = _time.time()
     with _lock:
         for ip in list(_instances):
@@ -272,8 +290,7 @@ def sync_instances(desired):
         for ip in desired:
             if ip in _instances:
                 continue
-            e = {"ip": ip, "udp": None, "tcp": None, "q": 0, "t": 0.0,
-                 "born": now, "err": "", "self": None}
+            e = {"ip": ip, "udp": None, "tcp": None, "q": 0, "t": 0.0, "born": now, "err": "", "self": None}
             for tcp in (False, True):
                 srv, err = _make(ip, tcp, e)
                 if srv:
@@ -288,8 +305,7 @@ def sync_instances(desired):
                 _skipped.discard(ip)
             elif ip not in _skipped:
                 _skipped.add(ip)
-                plog().info("DNS 实例跳过 %s:53(被 ICS/厂商代理具体占用,每 %ds 重试)",
-                            ip, RETRY_SKIP)
+                plog().info("DNS 实例跳过 %s:53(被 ICS/厂商代理具体占用,每 %ds 重试)", ip, RETRY_SKIP)
     return instance_stats()
 
 
@@ -327,7 +343,6 @@ def instance_stats():
 
 
 def _self_watch():
-    """30s 自检:各实例所有权;丢失只告警,重绑由 wfd 同步循环执行。"""
     while True:
         _time.sleep(30)
         try:
@@ -348,19 +363,18 @@ def _ensure_self_watch():
 
 
 def start():
-    """主监听 127.0.0.1:53(幂等)。bootstrap 在 wfd.autostart 之后调用:
-    只补主监听,绝不收缩 wfd 已建的其他实例。"""
+    """主监听 127.0.0.1:53(幂等);不收缩 wfd 已建的其他实例。"""
     _ensure_self_watch()
     with _lock:
         m = _instances.get(_MAIN)
         if m and (m["udp"] or m["tcp"]):
             return 2
-        keep = [s["ip"] for s in instance_stats()]
-        stats = sync_instances(keep + [_MAIN])
-        n = sum(1 for s in stats if s["ip"] == _MAIN and (s["udp"] or s["tcp"]))
-        plog().info("DNS %s:%d %s(策略=只劫持名单)", _MAIN, DNS_PORT,
-                    "已启动" if n else "启动失败(53 端口被占,将重试)")
-        return n
+    keep = [s["ip"] for s in instance_stats()]
+    stats = sync_instances(keep + [_MAIN])
+    n = sum(1 for s in stats if s["ip"] == _MAIN and (s["udp"] or s["tcp"]))
+    plog().info("DNS %s:%d %s(策略=只劫持名单)", _MAIN, DNS_PORT,
+                "已启动" if n else "启动失败(53 端口被占,将重试)")
+    return n
 
 
 def stop():

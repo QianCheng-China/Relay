@@ -1,7 +1,7 @@
 {
   "name": "Journalist",
   "version": "1.0.0",
-  "description": "新闻阅读",
+  "description": "实验性功能·新闻阅读",
   "home": "/journalist",
   "admin": { "path": "/admin/journalist", "title": "Journalist" },
   "hold": ["/journalist/read", "/journalist/list"]

@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
-"""读者页面。硬约束:学生只能看到 正文文本 + 正文中的图片 + 本 App 自己的导航/词典/对照;
-不出现任何站外链接与原文地址;只有 AI 处理完成(ai_state='ok')的文章可见。
-滚动位置由 ui.shell 自带的 hold_loc_js 按 URL 记;本 App 记"上次文章/页码"。"""
+"""读者页面。硬约束:学生只能看到 正文文本 + 文章图片 + 本 App 自己的导航/词典/对照;
+无站外链接、无原文地址;仅 AI 处理完成(ai_state='ok')的文章可见。"""
 import json
 import re
 import time
 from datetime import datetime
 from html import escape as esc
-from urllib.parse import urlencode
 
 from flask import jsonify, redirect, request, send_from_directory
 
@@ -15,11 +13,12 @@ from . import aiworker, core, textproc
 from .core import bp
 
 A_TAG = re.compile(r"<a\b[^>]*>(.*?)</a\s*>", re.I | re.S)
-CSS = ("<style>.jcard{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:10px;margin:8px 0}"
+CSS = ("<style>.jcard{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:10px;margin:8px 0;overflow:hidden}"
        ".jcard.pin{border-color:#f59e0b}.jsum{color:#374151;font-size:14px;margin:4px 0}"
+       ".jthumb{float:right;width:84px;height:56px;object-fit:cover;border-radius:6px;margin:0 0 4px 8px}"
        "details.jbg{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;margin:8px 0}"
        "details.jbg summary{font-weight:600;font-size:17px}details.jbg ol{padding-left:20px;margin:6px 0}"
-       "#jbody{line-height:1.8;word-break:break-word}#jbody img{max-width:100%;height:auto;display:block;margin:8px auto}"
+       "#jbody{line-height:1.8;word-break:break-word;clear:both}#jbody img{max-width:100%;height:auto;display:block;margin:8px auto}"
        ".jtr{color:#1d4ed8;background:#eff6ff;border-left:3px solid #93c5fd;padding:4px 8px;margin:-6px 0 10px;font-size:15px}"
        "#jdict{display:none;position:fixed;right:12px;bottom:12px;width:300px;max-height:40vh;overflow:auto;"
        "background:#fff;border:1px solid #d1d5db;border-radius:10px;padding:8px;box-shadow:0 4px 12px #0002;z-index:9}"
@@ -48,11 +47,11 @@ JS = """<script>
 })();
 </script>"""
 COLS = ("a.id,a.src,s.name,a.title,a.title_zh,a.lang,a.summary,a.points,a.tags,a.topics,a.published,"
-        "a.npages,a.pinned,a.fetched")
+        "a.npages,a.pinned,a.fetched,a.lead_img")
 
 
 def _safe_body(html):
-    """渲染前最后一道:剥正文里残留的 <a>(旧数据),只留文字。图片已是本地地址。"""
+    """渲染前最后一道:剥正文里残留的 <a>,只留文字。图片已是本地地址。"""
     return A_TAG.sub(r"\1", html or "")
 
 
@@ -61,7 +60,6 @@ def _topics():
 
 
 def _list(topic=None, kw=None, limit=40, offset=0):
-    """只列 AI 处理完成的文章。"""
     where, args = ["a.ai_state='ok'"], []
     if topic:
         where.append("(',' || a.topics || ',') LIKE '%,' || ? || ',%'")   # ? 必须在字符串外拼接
@@ -83,19 +81,20 @@ def _today():
 
 
 def _card(r, tp):
-    (aid, _sid, sname, title, tzh, lang, summ, _pts, tags, topics, pub, np, pin, ft) = r
+    (aid, _sid, sname, title, tzh, lang, summ, _pts, tags, topics, pub, np, pin, ft, lead) = r
     if lang == "en" and tzh:
         head = "%s<br><span class='tip'>%s</span>" % (esc(tzh), esc(title))
     else:
         head = esc(tzh or title)
+    thumb = "<img class='jthumb' src='/journalist/img/%s' loading='lazy'>" % lead if lead else ""
     chips = "".join("<span class='chip' style='border-color:%s'>%s</span>" % (tp[i][4], esc(tp[i][1]))
                     for i in json.loads(topics or "[]") if i in tp)
     tg = "".join("<span class='chip'>%s</span>" % esc(t) for t in json.loads(tags or "[]")[:3])
     when = pub[:16] if pub else datetime.fromtimestamp(ft or time.time()).strftime("%m-%d %H:%M")
-    return ("<div class='jcard%s'><a href='/journalist/read?aid=%d'><b>%s</b></a>"
-            "<div class='tip'>%s · %d 页%s</div><div class='jsum'>%s</div><div>%s%s</div></div>"
-            % (" pin" if pin else "", aid, head, esc(when), np, " · 置顶" if pin else "",
-               esc(summ[:120]), chips, tg))
+    return ("<div class='jcard%s'>%s<a href='/journalist/read?aid=%d'><b>%s</b></a>"
+            "<div class='tip'>%s · %s · %d 页%s</div><div class='jsum'>%s</div><div>%s%s</div></div>"
+            % (" pin" if pin else "", thumb, aid, head, esc(sname), esc(when), np,
+               " · 置顶" if pin else "", esc(summ[:120]), chips, tg))
 
 
 @bp.route("/journalist")
@@ -114,21 +113,21 @@ def home():
         off = 0
     kw = request.args.get("q", "").strip()[:40]
     tp = _topics()
-    base = {}
-    if tid:
-        base["t"] = tid
-    if kw:
-        base["q"] = kw
 
-    def url(o):
-        d = dict(base)
+    def url(t=0, o=0):
+        d = {}
+        if t:
+            d["t"] = t
+        if kw:
+            d["q"] = kw
         if o:
             d["o"] = o
+        from urllib.parse import urlencode
         return "/journalist" + (("?" + urlencode(d)) if d else "")
 
     bar = "<div class='tabs'><a href='%s' class='%s'>全部</a>%s</div>" % (
-        url(0), "on" if not tid else "",
-        "".join("<a href='/journalist?t=%d' class='%s'>%s</a>" % (i, "on" if i == tid else "", esc(r[1]))
+        url(), "on" if not tid else "",
+        "".join("<a href='%s' class='%s'>%s</a>" % (url(i), "on" if i == tid else "", esc(r[1]))
                 for i, r in sorted(tp.items()) if r[3]))
     prog = core.q("SELECT p.aid,p.page,a.title,a.title_zh,a.npages FROM j_progress p "
                   "JOIN j_articles a ON a.id=p.aid WHERE p.uname=? AND a.ai_state='ok' "
@@ -141,9 +140,8 @@ def home():
             + "<h3>全部</h3>" + bar
             + "<form method='get' action='/journalist'><input name='q' value='%s' placeholder='搜索标题/标签'>"
               "<button class='mini' type='submit'>搜索</button></form>" % esc(kw)
-            + ("".join(_card(r, tp) for r in rows) or
-               "<p class='tip'>暂无可阅读的文章。</p>")
-            + ("<p><a href='%s'>更多 ›</a></p>" % url(off + 40) if len(rows) >= 40 else ""))
+            + ("".join(_card(r, tp) for r in rows) or "<p class='tip'>暂无可阅读的文章。</p>")
+            + ("<p><a href='%s'>更多 ›</a></p>" % url(tid, off + 40) if len(rows) >= 40 else ""))
     return core.page("Journalist", body, "/home", CSS)
 
 
@@ -157,16 +155,17 @@ def read():
     except ValueError:
         aid = 0
     r = core.q("SELECT a.title,a.title_zh,a.lang,a.summary,a.points,a.tags,a.topics,a.published,a.pages,"
-               "a.npages,s.name,a.trans,a.trans_state,a.trans_err,a.ai_state FROM j_articles a "
-               "JOIN j_sources s ON s.id=a.src WHERE a.id=?", (aid,)) if aid else []
+               "a.npages,s.name,a.trans,a.trans_state,a.trans_err,a.ai_state,a.imgs,a.lead_img "
+               "FROM j_articles a JOIN j_sources s ON s.id=a.src WHERE a.id=?", (aid,)) if aid else []
     if not r:
         return core.page("Journalist", "<p class='err'>文章不存在</p><p><a href='/journalist'>返回</a></p>",
                          "", CSS)
-    if r[0][15] != "ok":                           # 闸门:AI 未处理完的文章不对读者开放
+    (title, tzh, lang, summ, pts, tags, topics, pub, pages, np, sname, trans, tstate, terr,
+     ai, imgs, lead) = r[0]
+    if ai != "ok":                                   # 闸门:AI 未处理完的文章不对读者开放
         return core.page("Journalist", "<p class='tip'>这篇文章还在整理中,请稍后再来。</p>"
                                       "<p><a href='/journalist'>返回列表</a></p>", "", CSS)
     core.hold()
-    (title, tzh, lang, summ, pts, tags, topics, pub, pages, np, sname, trans, tstate, terr, _ai) = r[0]
     pages = [_safe_body(p) for p in (json.loads(pages or "[]") or [""])]
     try:
         pg = max(1, min(int(request.args.get("p") or 1), len(pages)))
@@ -186,6 +185,8 @@ def read():
     trans = json.loads(trans) if trans else {}
     show = bool(trans) and request.args.get("tr") != "0"
     html = pages[pg - 1]
+    if pg == 1 and lead and lead not in {m.get("local") for m in json.loads(imgs or "[]")}:
+        html = "<p><img src='/journalist/img/%s' style='max-width:100%%;height:auto'></p>" % lead + html
     if show:
         idx = [sum(len(textproc.P.findall(pages[i])) for i in range(pg - 1))]
 

@@ -9,13 +9,15 @@ from . import aiworker, core, sources
 
 
 def cleanup():
-    """过期文章删除 → 无引用且超过 1 天的图片直接删(孤儿)→ 其余仍在引用的只告警不删。"""
+    """过期文章删除 → 无引用且超过 1 天的图片删除 → 其余仍在引用的只告警。"""
     cut = time.time() - core.setting("j_keep_days", 30) * 86400
     if core.q("SELECT id FROM j_articles WHERE fetched<? AND pinned=0 LIMIT 1", (cut,)):
         core.q("DELETE FROM j_articles WHERE fetched<? AND pinned=0", (cut,))
         core.q("DELETE FROM j_progress WHERE aid NOT IN (SELECT id FROM j_articles)")
     refs = set()
-    for (im,) in core.q("SELECT imgs FROM j_articles"):
+    for im, lead in core.q("SELECT imgs,lead_img FROM j_articles"):
+        if lead:
+            refs.add(lead)
         for m in json.loads(im or "[]"):
             if m.get("local"):
                 refs.add(m["local"])
@@ -39,8 +41,7 @@ def cleanup():
         total += sz
     cap = core.setting("j_img_mb", 2048) << 20
     if total > cap:
-        core.log.warning("Journalist 图片总量 %d MB 超过上限 %d MB(全部仍被文章引用;可缩短保留天数或上调上限)",
-                         total >> 20, cap >> 20)
+        core.log.warning("Journalist 图片总量 %d MB 超过上限 %d MB", total >> 20, cap >> 20)
 
 
 def _loop():
@@ -52,9 +53,8 @@ def _loop():
             if now - last_clean > 3600:
                 cleanup()
                 last_clean = now
-            for sid, cfg_txt, lf in core.q("SELECT id,cfg,last_fetch FROM j_sources WHERE enabled=1"):
-                cfg = json.loads(cfg_txt or "{}")
-                if now - float(lf or 0) < int(cfg.get("interval_min") or 30) * 60:
+            for sid, iv, lf in core.q("SELECT id,interval_min,last_fetch FROM j_sources WHERE enabled=1"):
+                if now - float(lf or 0) < int(iv or 30) * 60:
                     continue
                 core.q("UPDATE j_sources SET last_fetch=? WHERE id=?", (now, sid))
                 try:
@@ -72,7 +72,7 @@ def _loop():
 
 
 def fetch_now(sid):
-    """管理页"抓取"按钮:立即抓一轮(线程),与循环互不阻塞;canon UNIQUE 保证不重复入库。"""
+    """管理页触发:立即抓一轮(线程)。"""
     def run():
         try:
             sources.fetch_source(sid)
